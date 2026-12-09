@@ -1,0 +1,18 @@
+# SREGym agent registry for our runs. Point SREGYM_AGENT_REGISTRY at this file.
+# SREGym then reads it instead of its own agents.yaml, so it lists every agent we run.
+# The stratus entry is copied unchanged from SREGym's agents.yaml (commit a12800f6).
+agents:
+  - name: argus
+    # ARGUS_PYTHON: the python of the venv where Argus is installed (pip install -e <this repo>).
+    kickoff_command: '"${ARGUS_PYTHON:?set ARGUS_PYTHON to the python of the venv with Argus installed}" -m argus.integrations.sregym.agent'
+    kickoff_workdir: .
+    kickoff_env: null
+    install_script: null
+    agent_version: null
+    container_isolation: false  # runs on the host, so SREGym needs --internet-access open
+  - name: stratus
+    kickoff_command: python -m clients.stratus.stratus_agent.driver.driver
+    kickoff_workdir: .
+    kickoff_env: null
+    install_script: null
+    agent_version: null
