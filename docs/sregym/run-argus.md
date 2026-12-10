@@ -29,6 +29,20 @@ uv run main.py --agent argus --problem service_wrong_pod_selection_hotel_reserva
 - The judge: SREGym grades the diagnosis with a model (`--judge-model`, which defaults to `--model`). Set its key the way SREGym's README says.
 - `agents.yaml` replaces SREGym's own list, so it also has Stratus. If you use another agent or a CLI judge backend, copy its entry from SREGym's `agents.yaml` into ours.
 
+### Quick check, no key needed
+To check only that SREGym starts Argus and accepts its answer, run the mitigation stage alone, with `ARGUS_M2_USE_LLM` unset:
+
+```bash
+uv run main.py --agent argus --problem service_wrong_pod_selection_hotel_reservation \
+    --stages mitigation --internet-access open
+```
+
+- SREGym's judge model grades only the diagnosis. For this problem the mitigation check is a program, so the run needs no key.
+- Argus still runs M1 and M2 to find a fix, then submits only the mitigation.
+- Our run on 10/12 made no model calls: M2 ran on its rules and proposed no fix, so M3 had nothing to check.
+- Until M1's telemetry is plugged in, expect `'success': False` with `wrong_pods_selected` near the end of SREGym's output: Argus found nothing, so it fixed nothing.
+- That run took about 17 minutes on the laptop cluster, mostly SREGym deploying its tools and the app.
+
 ## Switches
 Set them with `export` before the run. Off means Argus uses the module's stand-in.
 
@@ -46,7 +60,9 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 3. **Mitigation:** M2's actions → M4's handler → M3 → M4 runs the writes M3 approved. A BLOCK goes back to M2 for a new fix, for up to M2's `max_revisions` + 1 rounds. Then Argus submits.
 
 ## The run log
-`argus_runlog.jsonl` in the run's log folder (SREGym's `AGENT_LOGS_DIR`; Argus prints the path at the end). There's one JSON line per event:
+`argus_runlog.jsonl`. During the run it's in SREGym's `AGENT_LOGS_DIR`, the path Argus prints at the end. When the run ends, SREGym moves it to `results/<MMDD_HHMM>/argus/<problem>/run_1/` in your SREGym folder; `<MMDD_HHMM>` is when the run started. SREGym's own results are in `results/<MMDD_HHMM>/argus_ALL_results.csv`.
+
+There's one JSON line per event:
 - `run_start`: the switches and the model;
 - `kube_context`, `problem`: the cluster check, and the app and stage;
 - `context`: what M1 produced;
@@ -65,3 +81,24 @@ M3's model answers are in `m3_llm_outputs.jsonl` in the same folder. They are no
 - **M4:** `compress` and the execution handler (`handle_action`, `process_diagnosis`) already run as they are. The model router (`ARGUS_M4`) and the fix rounds (`fix_rounds` in `agent.py`) are stand-ins for now.
 
 Until M1's telemetry is plugged in, M2 has nothing to diagnose, so a run walks through every step but finds no root cause.
+
+## If the app's pods time out
+SREGym stops before it starts Argus if the app isn't ready in time: `Not all pods in namespace 'hotel-reservation' reached the Ready state within 600 seconds`. On the laptop cluster (09/12) the images were still downloading. Pulling them into the worker nodes first fixed it (10/12).
+
+Do this only on your own throwaway kind cluster, and check `kubectl config current-context` first.
+
+1. List the images, from your SREGym folder (for another app, use its folder in `SREGym-applications/`):
+   ```bash
+   grep -rh "image:" SREGym-applications/hotelReservation/kubernetes \
+       sregym/generators/workload/wrk-job-template.yaml | sed 's/.*image: *//' | sort -u
+   ```
+2. Pull each image inside each worker node. `kind get nodes` lists the nodes; the app's pods ran only on the workers.
+   ```bash
+   for node in kind-worker kind-worker2 kind-worker3; do
+     for image in <the images from step 1>; do
+       docker exec "$node" crictl pull "$image"
+     done
+   done
+   ```
+
+`crictl pull` stores each image the way Kubernetes looks it up, including the app images pinned by digest (`name:tag@sha256:...`). `kind load docker-image` wasn't tested for this.
