@@ -74,7 +74,8 @@ class Executor:
 
     M4's handle_action calls it for reads, and for writes that M3 approved. A write also needs
     the apply_fixes switch on (ARGUS_APPLY_FIXES), so nothing changes the cluster until a person
-    turns that on.
+    turns that on. M4 decides "read" from the action's label without asking M3, so a command
+    labelled as a read that isn't read-only is refused here.
     """
 
     def __init__(self, context: str, apply_fixes: bool, log: RunLog) -> None:
@@ -85,7 +86,14 @@ class Executor:
     def __call__(self, action: ProposedAction) -> ExecutionResult:
         # Anything that isn't plainly read-only counts as a write, whatever M2 labelled it.
         write = action.is_write or not is_read_only(action.command)
-        if write and not self.apply_fixes:
+        if write and not action.is_write:
+            # Labelled as a read, but it isn't one: M3 never checked it, so it never runs.
+            result = ExecutionResult(
+                command=action.command,
+                executed=False,
+                error="refused: labelled as a read, but not read-only, so M3 never checked it",
+            )
+        elif write and not self.apply_fixes:
             result = ExecutionResult(
                 command=action.command, executed=False, output="not run: ARGUS_APPLY_FIXES is off"
             )
