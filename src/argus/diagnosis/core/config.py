@@ -19,6 +19,9 @@ GraphPriors = Literal["off", "almanac", "hop"]
 
 PRESET_SWITCH = "ARGUS_M2_PRESET"  # the environment variable that picks the version of M2
 DEFAULT_PRESET = "ach_rca"
+TRAJECTORY_SWITCH = "ARGUS_M2_TRAJECTORY"  # on: diagnose() logs every step of the loop to a file
+ON = ("1", "true", "yes", "on")
+OFF = ("", "0", "false", "no", "off")
 
 # The full method: each mechanism flag's value unless a preset or the caller changes it.
 FULL_METHOD: dict = {
@@ -74,6 +77,11 @@ class DiagnosisConfig:
     # so the demo can turn it on without changing how it builds this config. M4 executes whatever M3
     # approves, so keep it off wherever the executor is not a stub.
     tentative_fixes: bool | None = None
+    # Write each step of the loop (every grade, the beliefs, who leads) to m2_trajectory.jsonl next to the
+    # agent's run log, so a live run can be explained and its anchoring measured. None reads
+    # ARGUS_M2_TRAJECTORY (off unless set). Logging only: it never changes the diagnosis, so it is not
+    # compared.
+    trajectory: bool | None = field(default=None, compare=False)
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -84,7 +92,9 @@ class DiagnosisConfig:
                 object.__setattr__(self, key, value)
         if self.tentative_fixes is None:
             switch = os.environ.get("ARGUS_M2_TENTATIVE_FIXES", "").strip().lower()
-            object.__setattr__(self, "tentative_fixes", switch in ("1", "true", "yes", "on"))
+            object.__setattr__(self, "tentative_fixes", switch in ON)
+        if self.trajectory is None:
+            object.__setattr__(self, "trajectory", _switch_on(TRAJECTORY_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")
@@ -108,6 +118,19 @@ def _preset_name(given: str | None) -> str:
     if name not in PRESETS:
         raise ValueError(f"{source} must be one of {', '.join(PRESETS)}, not {name!r}")
     return name
+
+
+def _switch_on(name: str) -> bool:
+    """An on/off environment variable, off when unset or empty.
+
+    Any other value stops the run, so a typo never silently loses what the switch turns on.
+    """
+    value = os.environ.get(name, "").strip()
+    if value.lower() in ON:
+        return True
+    if value.lower() in OFF:
+        return False
+    raise ValueError(f"{name} must be on or off, not {value!r}")
 
 
 def preset(name: str, **overrides) -> DiagnosisConfig:

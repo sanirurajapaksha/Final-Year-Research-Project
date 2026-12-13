@@ -22,6 +22,7 @@ from argus.diagnosis.loop.controller import Controller, LoopResult
 from argus.diagnosis.loop.llm_fixer import FixProposer
 from argus.diagnosis.loop.report import ReportWriter, top_verdicts
 from argus.diagnosis.loop.scorer import RuleScorer
+from argus.diagnosis.loop.trajectory import live_path, run_and_save
 from argus.diagnosis.ports.base import LLMClient, ReadExecutor
 from argus.diagnosis.ports.openrouter import llm_from_env
 
@@ -48,8 +49,9 @@ def diagnose(
     are shared with M3). With no cluster every read is neutral.
     """
     cfg = config or DiagnosisConfig()
-    ctx, result, fixer = _run(context, cfg, llm, reads)
-    return to_result(result, ctx, blocked_verdicts(feedback), fixer, cfg.tentative_fixes)
+    blocked = blocked_verdicts(feedback)
+    ctx, result, fixer = _run(context, cfg, llm, reads, len(blocked))
+    return to_result(result, ctx, blocked, fixer, cfg.tentative_fixes)
 
 
 def diagnose_report(
@@ -62,8 +64,9 @@ def diagnose_report(
 ) -> dict:
     """The same run as diagnose(), as plain data the dashboard can show and a test can check."""
     cfg = config or DiagnosisConfig()
-    ctx, result, fixer = _run(context, cfg, llm, reads)
-    diagnosis = to_result(result, ctx, blocked_verdicts(feedback), fixer, cfg.tentative_fixes)
+    blocked = blocked_verdicts(feedback)
+    ctx, result, fixer = _run(context, cfg, llm, reads, len(blocked))
+    diagnosis = to_result(result, ctx, blocked, fixer, cfg.tentative_fixes)
     return {
         "namespace": ctx.namespace,
         "candidates": [
@@ -89,6 +92,7 @@ def _run(
     cfg: DiagnosisConfig,
     llm: LLMClient | None,
     reads: ReadExecutor | None,
+    blocked: int = 0,
 ) -> tuple[DiagContext, LoopResult, FixProposer]:
     ctx = adapt(context, cfg.namespace, scheme="hop" if cfg.graph_priors == "hop" else "almanac")
     if llm is None:  # M4's plain diagnose(context): rules, unless ARGUS_M2_USE_LLM turns the LLM on
@@ -96,6 +100,9 @@ def _run(
         llm = llm_from_env(settings.llm_model) if settings.m2_use_llm else None
     controller = Controller(cfg, llm=llm, reads=reads, scorer=RuleScorer())
     fixer = FixProposer(controller.llm, controller.reads, cfg.max_revisions)  # same LLM and cluster
+    if cfg.trajectory:  # ARGUS_M2_TRAJECTORY: every step of the loop goes to a file next to the run log
+        # `blocked` is how many commands M3 had blocked: 0 is a first diagnosis, more is a re-diagnosis.
+        return ctx, run_and_save(controller, ctx, live_path(), blocked=blocked), fixer
     return ctx, controller.run(ctx), fixer
 
 

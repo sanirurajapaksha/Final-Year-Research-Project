@@ -2,7 +2,14 @@ from dataclasses import fields
 
 import pytest
 
-from argus.diagnosis.core.config import FULL_METHOD, PRESET_SWITCH, PRESETS, DiagnosisConfig, preset
+from argus.diagnosis.core.config import (
+    FULL_METHOD,
+    PRESET_SWITCH,
+    PRESETS,
+    TRAJECTORY_SWITCH,
+    DiagnosisConfig,
+    preset,
+)
 
 
 def _flags(c: DiagnosisConfig) -> dict:
@@ -106,3 +113,40 @@ def test_presets_only_set_flags_that_default_to_none():
     assert all(defaults[key] is None for key in FULL_METHOD)
     for name, changes in PRESETS.items():
         assert set(changes) <= set(FULL_METHOD), name
+
+
+# ---------- ARGUS_M2_TRAJECTORY: the step-by-step log ----------
+
+
+def test_the_trajectory_is_off_unless_switched_on():
+    assert DiagnosisConfig().trajectory is False
+
+
+@pytest.mark.parametrize("value", ["on", "ON", " true ", "1", "yes"])
+def test_on_words_turn_the_trajectory_on(monkeypatch, value):
+    monkeypatch.setenv(TRAJECTORY_SWITCH, value)
+    assert DiagnosisConfig().trajectory is True
+
+
+@pytest.mark.parametrize("value", ["off", "0", "false", "No", "", "   "])
+def test_off_words_and_an_empty_switch_keep_it_off(monkeypatch, value):
+    monkeypatch.setenv(TRAJECTORY_SWITCH, value)
+    assert DiagnosisConfig().trajectory is False
+
+
+def test_a_typo_in_the_trajectory_switch_stops_the_run(monkeypatch):
+    # A run that silently wrote no log would be lost for the anchoring measures.
+    monkeypatch.setenv(TRAJECTORY_SWITCH, "onn")
+    with pytest.raises(ValueError, match="ARGUS_M2_TRAJECTORY must be on or off, not 'onn'"):
+        DiagnosisConfig(namespace="hotel")
+
+
+def test_the_trajectory_set_in_code_wins_over_the_switch(monkeypatch):
+    monkeypatch.setenv(TRAJECTORY_SWITCH, "on")
+    assert DiagnosisConfig(trajectory=False).trajectory is False
+    monkeypatch.setenv(TRAJECTORY_SWITCH, "onn")  # not even read
+    assert DiagnosisConfig(trajectory=True).trajectory is True
+
+
+def test_the_trajectory_is_logging_only_and_not_compared():
+    assert DiagnosisConfig(trajectory=True) == DiagnosisConfig(trajectory=False)

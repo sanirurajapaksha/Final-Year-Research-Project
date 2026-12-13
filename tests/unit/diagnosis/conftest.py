@@ -21,6 +21,13 @@ def version_built_in_the_test(monkeypatch):
     monkeypatch.delenv("ARGUS_M2_PRESET", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_trajectory_from_the_shell(monkeypatch):
+    """M2's unit tests write a trajectory only where a test asks for one, never into the repo's logs/."""
+    monkeypatch.delenv("ARGUS_M2_TRAJECTORY", raising=False)
+    monkeypatch.delenv("AGENT_LOGS_DIR", raising=False)
+
+
 @pytest.fixture
 def m2_context():
     """Load an M2 context fixture by name: m2_context("cart_addr") -> (SemanticContext, truth dict)."""

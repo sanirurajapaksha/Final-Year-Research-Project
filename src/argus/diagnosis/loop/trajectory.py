@@ -5,11 +5,23 @@ Each line carries `run`, so many runs (e.g. greedy vs ach_rca on the same incide
 With a real LLM the log also has the model and prompt versions (start line), one `llm_call` line per
 call (task, prompt version, prompt hash, tokens, status, raw reply), and in the summary how many
 hypotheses each source drafted: enough to repeat a run, explain it, and count what it cost.
+
+Every belief line also names the leader: the hypothesis M2 believes most at that point (H0 leading
+means it believes none of its current guesses). Each read says whether it tested the leader or a rival,
+and the finish line sums the run up (first leader, final answer, how often the lead changed hands), so
+anchoring can be measured run by run.
+
+In a live run (diagnose() with ARGUS_M2_TRAJECTORY on) the lines go to m2_trajectory.jsonl next to the
+agent's run log: in AGENT_LOGS_DIR, the folder SREGym gives each run, or in logs/argus when it is unset.
 """
 
 import json
+import logging
+import os
 import time
+import uuid
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 
 from argus.diagnosis.core.belief import H0
@@ -17,35 +29,83 @@ from argus.diagnosis.core.models import DiagContext
 from argus.diagnosis.loop.controller import Controller, LoopResult
 from argus.diagnosis.prompts import PROMPTS
 
+LIVE_FILE = "m2_trajectory.jsonl"
+
+logger = logging.getLogger(__name__)
+
 
 def run_logged(
     controller: Controller, ctx: DiagContext, run: str, path: Path | None = None
 ) -> tuple[LoopResult, dict]:
     """Run the loop, time it, optionally append its trajectory to `path`. Returns (result, summary)."""
-    before = len(getattr(controller.llm, "calls", []))  # the same LLM may already have served other runs
-    start = time.perf_counter()
-    result = controller.run(ctx)
-    elapsed_ms = (time.perf_counter() - start) * 1000
-    calls = list(getattr(controller.llm, "calls", []))[before:]
-    events = to_events(result, controller, run, elapsed_ms, calls)
+    result, timing = _timed(controller, ctx)
+    events = to_events(result, controller, run, timing["elapsed_ms"], timing["calls"], timing["start"])
     if path is not None:
-        with Path(path).open("a", encoding="utf-8") as f:
-            f.writelines(json.dumps(e) + "\n" for e in events)
+        append(path, events)
     return result, events[-1]
 
 
+def run_and_save(controller: Controller, ctx: DiagContext, path: Path, **start) -> LoopResult:
+    """Run the loop and append its trajectory to `path` under a new run id: the live-run version.
+
+    `start` adds fields to the start line, e.g. how many commands M3 had blocked. A trajectory that
+    can't be built or written is only warned about: the log must never cost the diagnosis.
+    """
+    result, timing = _timed(controller, ctx)
+    run = uuid.uuid4().hex[:12]
+    try:
+        start_line = {**timing["start"], **start}
+        events = to_events(result, controller, run, timing["elapsed_ms"], timing["calls"], start_line)
+        append(path, events)
+    except Exception:  # a full disk, a bad folder or a bug in this file loses the log, not the diagnosis
+        logger.warning("M2 trajectory not written to %s", path, exc_info=True)
+    return result
+
+
+def live_path() -> Path:
+    """Where a live run's trajectory goes: next to the agent's run log, as runlog.py places it."""
+    return Path(os.environ.get("AGENT_LOGS_DIR", "logs/argus")) / LIVE_FILE
+
+
+def append(path: Path, events: list[dict]) -> None:
+    """Add the run's lines to the file. All lines are built first, so a run is never half written."""
+    text = "".join(json.dumps(e) + "\n" for e in events)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _timed(controller: Controller, ctx: DiagContext) -> tuple[LoopResult, dict]:
+    """Run the loop. Also returns when it started, how long it took and the LLM calls it made."""
+    before = len(getattr(controller.llm, "calls", []))  # the same LLM may already have served other runs
+    started = datetime.now(UTC).isoformat()
+    clock = time.perf_counter()
+    result = controller.run(ctx)
+    elapsed_ms = (time.perf_counter() - clock) * 1000
+    calls = list(getattr(controller.llm, "calls", []))[before:]
+    return result, {"start": {"time": started}, "elapsed_ms": elapsed_ms, "calls": calls}
+
+
 def to_events(
-    result: LoopResult, controller: Controller, run: str, elapsed_ms: float, calls: list[dict] | None = None
+    result: LoopResult,
+    controller: Controller,
+    run: str,
+    elapsed_ms: float,
+    calls: list[dict] | None = None,
+    start: dict | None = None,
 ) -> list[dict]:
     cfg = controller.cfg
     events = [
         {
             "run": run,
             "event": "start",
+            **(start or {}),
             "model": getattr(controller.llm, "model", None),  # None: no LLM, everything ran on rules
             "prompt_versions": {task: t.version for task, t in PROMPTS.items()},
             "config": {
                 "preset": cfg.preset,  # the version of M2 (ARGUS_M2_PRESET unless set in code)
+                "namespace": cfg.namespace,
                 "k": cfg.k,
                 "use_h0": cfg.use_h0,
                 "use_eig": cfg.use_eig,
@@ -58,13 +118,18 @@ def to_events(
     ]
     events += [{"run": run, "event": "hypothesis", **h.model_dump()} for h in result.hypotheses.values()]
     evidence = {e.id: e for e in result.evidence}
-    for step in result.belief.history:
-        line = {"run": run, "event": step["event"], "belief": _rounded(step["belief"])}
+    for step, before, leader in _leaders(result.belief.history):
+        line = {"run": run, "event": step["event"], "belief": _rounded(step["belief"]), "leader": leader}
+        if step["event"] != "init":  # every later step: did it change who leads?
+            line.update(leader_before=before, switched=leader != before)
         if "evidence" in step:  # an update: say which read caused it and what the LLM concluded
             e = evidence[step["evidence"]]
             line.update(
                 evidence=e.id,
                 hyp_id=e.hyp_id,
+                tested_component=result.hypotheses[e.hyp_id].component,
+                tests="leader" if e.hyp_id == before else "rival",  # the read was aimed at the leader?
+                leader_verdict=step["verdicts"].get(before, "neutral"),  # what it said about the leader
                 command=e.command,
                 ok=e.ok,
                 output_chars=len(e.output),
@@ -79,7 +144,7 @@ def to_events(
 
 
 def summary(result: LoopResult, run: str, elapsed_ms: float) -> dict:
-    """The one line an experiment table needs: answer, confidence, cost."""
+    """The one line an experiment table needs: answer, confidence, cost, whether M2 kept its first lead."""
     ranked = [(h, p) for h, p in result.belief.ranked() if h != H0]
     top, p = ranked[0] if ranked else (None, 0.0)
     return {
@@ -95,7 +160,57 @@ def summary(result: LoopResult, run: str, elapsed_ms: float) -> dict:
         "elapsed_ms": round(elapsed_ms, 2),
         "usage": result.report.usage,
         "sources": dict(Counter(h.source for h in result.hypotheses.values())),
+        **anchoring(result, top),
     }
+
+
+def anchoring(result: LoopResult, top: str | None) -> dict:
+    """The facts the anchoring measures need from one run.
+
+    first_leader: who led before any read. kept_first_leader: the answer (`top`, never H0) is still that
+    first lead, which is anchoring when the first lead was wrong. leader_changes: how often the lead
+    changed hands, H0 included. reads_on_leader / reads_on_rivals: reads aimed at the leader of the
+    moment vs at a rival.
+    """
+    steps = _leaders(result.belief.history)
+    leaders = [leader for _, _, leader in steps]
+    tested = {e.id: e.hyp_id for e in result.evidence}
+    aims = [tested[step["evidence"]] == before for step, before, _ in steps if "evidence" in step]
+    first = leaders[0] if leaders else None
+    first_tested = result.evidence[0].hyp_id if result.evidence else None
+    return {
+        "first_leader": first,
+        "first_leader_component": _component(result, first),
+        "first_tested": first_tested,
+        "first_tested_component": _component(result, first_tested),
+        "top_component": _component(result, top),
+        "kept_first_leader": first is not None and top == first,
+        "leader_changes": sum(1 for a, b in zip(leaders, leaders[1:], strict=False) if a != b),
+        "reads_on_leader": sum(aims),
+        "reads_on_rivals": len(aims) - sum(aims),
+    }
+
+
+def _leaders(history: list[dict]) -> list[tuple[dict, str | None, str | None]]:
+    """Each belief step with the leader before it (None before the first step) and after it."""
+    steps: list[tuple[dict, str | None, str | None]] = []
+    leader = None
+    for step in history:
+        before, leader = leader, _leader(step["belief"])
+        steps.append((step, before, leader))
+    return steps
+
+
+def _leader(belief: dict[str, float]) -> str | None:
+    """The hypothesis M2 believes most at this point. H0 can lead: M2 then believes none of its guesses.
+
+    Ties go to the earlier hypothesis, as in BeliefState.ranked().
+    """
+    return max(belief, key=lambda h: belief[h]) if belief else None
+
+
+def _component(result: LoopResult, hyp_id: str | None) -> str | None:
+    return result.hypotheses[hyp_id].component if hyp_id in result.hypotheses else None
 
 
 def _rounded(belief: dict[str, float]) -> dict[str, float]:

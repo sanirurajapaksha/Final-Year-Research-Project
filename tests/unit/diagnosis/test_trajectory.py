@@ -10,6 +10,7 @@ CTX = DiagContext(
     namespace="demo", candidates=[Candidate(service="frontend", weight=1.5), Candidate(service="cart")]
 )
 FRONTEND_DEPLOYMENT = "kubectl get deployment frontend -n demo -o json"
+FRONTEND_ENDPOINTS = "kubectl get endpoints frontend -n demo"
 CART_DEPLOYMENT = "kubectl get deployment cart -n demo -o json"
 REFUTE_ALL = {"H1": "strong-refute", "H2": "strong-refute", "H3": "strong-refute"}
 
@@ -121,3 +122,63 @@ def test_a_second_run_with_the_same_llm_logs_only_its_own_calls(monkeypatch, tmp
     run_logged(Controller(preset("ach_rca", namespace="demo"), llm), CTX, "b", second)
     count = lambda p: sum(json.loads(x)["event"] == "llm_call" for x in p.read_text().splitlines())  # noqa: E731
     assert count(first) == count(second) == len(llm.calls) // 2
+
+
+# ---------- who leads: the facts the anchoring measures need ----------
+
+
+def _lines(path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_greedy_keeps_its_first_lead_after_evidence_against_it(tmp_path):
+    # One guess and no H0: the read refutes the guess, yet it still leads and becomes the answer.
+    path = tmp_path / "greedy.jsonl"
+    _, finish = run_logged(_example_b("greedy"), CTX, "g", path)
+    read = next(line for line in _lines(path) if line["event"] == "update")
+    assert (read["tests"], read["leader_verdict"], read["switched"]) == ("leader", "strong-refute", False)
+    assert finish["first_leader_component"] == finish["top_component"] == "frontend"
+    assert finish["kept_first_leader"] is True and finish["leader_changes"] == 0
+
+
+def test_the_full_method_lets_go_of_a_refuted_first_lead(tmp_path):
+    path = tmp_path / "full.jsonl"
+    _, finish = run_logged(_example_b("ach_rca"), CTX, "f", path)
+    steps = [line for line in _lines(path) if line["event"] in ("init", "update", "rehypothesize")]
+    assert [(s["event"], s["leader"]) for s in steps] == [
+        ("init", "H1"),
+        ("update", "H0"),  # the read refutes every frontend guess: "none of these" now leads
+        ("rehypothesize", "H4"),  # a new guess about cart takes over
+        ("update", "H4"),
+    ]
+    refuted = steps[1]
+    assert (refuted["leader_before"], refuted["leader_verdict"], refuted["switched"]) == (
+        "H1",
+        "strong-refute",
+        True,
+    )
+    assert (finish["first_leader_component"], finish["top_component"]) == ("frontend", "cart")
+    assert finish["kept_first_leader"] is False and finish["leader_changes"] == 2
+    assert (finish["reads_on_leader"], finish["reads_on_rivals"]) == (2, 0)
+
+
+def test_a_read_aimed_at_a_rival_is_marked_so(tmp_path):
+    # The first read only weakly supports the leader, so the next reads test its untested rivals.
+    llm = FakeLLM({"score": [{"verdicts": {"H1": "weak-support"}}, {"verdicts": {"H2": "strong-refute"}}]})
+    reads = FakeReadExecutor(
+        {FRONTEND_DEPLOYMENT: "env: CART_ADDR=cart:7070", FRONTEND_ENDPOINTS: "frontend 10.0.0.5:8080"}
+    )
+    controller = Controller(preset("ach_rca", namespace="demo", max_rehyp=0), llm, reads)
+    path = tmp_path / "rival.jsonl"
+    _, finish = run_logged(controller, CTX, "r", path)
+    aims = [(r["hyp_id"], r["leader_before"], r["tests"]) for r in _lines(path) if r["event"] == "update"]
+    assert aims == [("H1", "H1", "leader"), ("H2", "H1", "rival"), ("H3", "H1", "rival")]
+    assert (finish["reads_on_leader"], finish["reads_on_rivals"]) == (1, 2)
+
+
+def test_a_run_with_no_hypotheses_has_no_leader(tmp_path):
+    empty = DiagContext(namespace="demo")  # no candidates: nothing to draft
+    _, finish = run_logged(Controller(preset("ach_rca", namespace="demo")), empty, "empty", tmp_path / "e")
+    assert finish["first_leader"] is None and finish["top_component"] is None
+    assert finish["kept_first_leader"] is False
+    assert (finish["leader_changes"], finish["reads_on_leader"], finish["reads_on_rivals"]) == (0, 0, 0)
