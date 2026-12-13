@@ -108,3 +108,27 @@ def test_reasoning_is_sent_only_when_given(monkeypatch):
 
     complete_json("say x", SCHEMA, "some/model", reasoning={"effort": "low"})
     assert sent["body"]["reasoning"] == {"effort": "low"}
+
+
+def test_session_id_is_sent_only_when_given_and_usage_passes_through_whole(monkeypatch):
+    bodies = []
+    usage = {
+        "prompt_tokens": 10,
+        "prompt_tokens_details": {"cached_tokens": 6},
+        "cost": 0.0001,
+    }
+
+    def fake_urlopen(request, timeout):
+        bodies.append(json.loads(request.data))
+        reply = {"choices": [{"message": {"content": "{}"}}], "usage": usage}
+        return FakeResponse(json.dumps(reply).encode("utf-8"))
+
+    monkeypatch.setenv("ARGUS_LLM_API_KEY", "test-key")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    _, got = complete_json("p", SCHEMA, "some/model")
+    _, got_with = complete_json("p", SCHEMA, "some/model", session_id="run-1")
+
+    assert "session_id" not in bodies[0]
+    assert bodies[1]["session_id"] == "run-1"
+    assert got == got_with == usage
