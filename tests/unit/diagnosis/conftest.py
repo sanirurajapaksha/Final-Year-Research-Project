@@ -15,6 +15,12 @@ def no_real_llm(monkeypatch):
     monkeypatch.delenv("ARGUS_M2_USE_LLM", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def version_built_in_the_test(monkeypatch):
+    """M2's unit tests run the version of M2 they build, never one picked in the developer's shell."""
+    monkeypatch.delenv("ARGUS_M2_PRESET", raising=False)
+
+
 @pytest.fixture
 def m2_context():
     """Load an M2 context fixture by name: m2_context("cart_addr") -> (SemanticContext, truth dict)."""

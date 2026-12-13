@@ -1,6 +1,6 @@
 import json
 
-from argus.diagnosis.core.config import preset
+from argus.diagnosis.core.config import PRESET_SWITCH, DiagnosisConfig, preset
 from argus.diagnosis.core.models import Candidate, DiagContext
 from argus.diagnosis.loop.controller import Controller
 from argus.diagnosis.loop.trajectory import run_logged
@@ -16,6 +16,10 @@ REFUTE_ALL = {"H1": "strong-refute", "H2": "strong-refute", "H3": "strong-refute
 
 def _example_b(name: str) -> Controller:
     """Example B: the real fault is in cart, but frontend looks guilty first. Fresh fakes per run."""
+    return Controller(preset(name, namespace="demo"), *_example_b_fakes())
+
+
+def _example_b_fakes() -> tuple[FakeLLM, FakeReadExecutor]:
     llm = FakeLLM(
         {
             "score": [
@@ -34,7 +38,7 @@ def _example_b(name: str) -> Controller:
     reads = FakeReadExecutor(
         {FRONTEND_DEPLOYMENT: "env looks fine", CART_DEPLOYMENT: "env: REDIS_ADDR missing"}
     )
-    return Controller(preset(name, namespace="demo"), llm, reads)
+    return llm, reads
 
 
 def test_every_line_is_json_and_tagged_with_its_run(tmp_path):
@@ -56,6 +60,18 @@ def test_greedy_is_confidently_wrong_where_ach_rca_backtracks(tmp_path):
     # The full method notices H0 taking over, backtracks once and lands on cart.
     assert full["top_label"].startswith("cart") and full["rehypothesized"] == 1
     assert len(path.read_text().splitlines()) > 4
+
+
+def test_the_switch_picks_the_version_a_live_run_gets_and_the_log_names_it(monkeypatch, tmp_path):
+    # The SREGym agent builds DiagnosisConfig(namespace=...) and nothing else; ARGUS_M2_PRESET picks M2.
+    path = tmp_path / "switch.jsonl"
+    monkeypatch.setenv(PRESET_SWITCH, "greedy")
+    _, greedy = run_logged(Controller(DiagnosisConfig(namespace="demo"), *_example_b_fakes()), CTX, "a", path)
+    monkeypatch.delenv(PRESET_SWITCH)
+    _, full = run_logged(Controller(DiagnosisConfig(namespace="demo"), *_example_b_fakes()), CTX, "b", path)
+    assert greedy["top_label"].startswith("frontend") and full["top_label"].startswith("cart")
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [line["config"]["preset"] for line in lines if line["event"] == "start"] == ["greedy", "ach_rca"]
 
 
 def test_a_rules_only_run_logs_no_model_and_counts_sources(tmp_path):

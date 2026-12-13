@@ -1,7 +1,12 @@
-"""M2 settings: loop budgets, mechanism flags and the ablation presets (A1-A5)."""
+"""M2 settings: loop budgets, mechanism flags and the ablation presets (A1-A5).
+
+A preset is one version of M2. ARGUS_M2_PRESET picks the version a run gets (unset: ach_rca, the full
+method), so a SREGym run can test any version without changing how the agent builds this config.
+A setting passed in code always wins over the preset's, and preset(name) never reads the variable.
+"""
 
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Literal
 
 from argus.diagnosis.core.belief import Params
@@ -12,23 +17,52 @@ from argus.diagnosis.core.belief import Params
 #   hop     - graded by hops from the deepest failing service, plus quiet dependencies (context_adapter)
 GraphPriors = Literal["off", "almanac", "hop"]
 
+PRESET_SWITCH = "ARGUS_M2_PRESET"  # the environment variable that picks the version of M2
+DEFAULT_PRESET = "ach_rca"
+
+# The full method: each mechanism flag's value unless a preset or the caller changes it.
+FULL_METHOD: dict = {
+    "k": 3,  # hypotheses per round
+    "use_h0": True,
+    "use_eig": True,  # not read by the loop yet: PLAN always tests the likeliest untested hypothesis
+    "backtracking": True,
+    "graph_priors": "almanac",
+}
+
+# Each preset only lists what differs from the full method. Until the loop reads use_eig, A2 and A3
+# run the same.
+PRESETS: dict[str, dict] = {
+    "greedy": {"k": 1, "use_h0": False, "use_eig": False, "backtracking": False, "graph_priors": "off"},
+    "A2": {"use_eig": False, "backtracking": False, "graph_priors": "off"},
+    "A3": {"backtracking": False, "graph_priors": "off"},
+    "A4": {"graph_priors": "off"},
+    "ach_rca": {},  # A5: everything on, with the Almanac's graph prior
+    "A5-hop": {"graph_priors": "hop"},  # A5 with the hop-graded graph prior
+}
+
 
 @dataclass(frozen=True)
 class DiagnosisConfig:
     namespace: str = "default"  # not in SemanticContext yet (team question Q1)
+    # Which version of M2 this is: a name from PRESETS. None reads ARGUS_M2_PRESET, and is ach_rca when
+    # that is unset. The name is for the logs and is not compared: configs with the same settings
+    # behave the same. To change version, build a new config with preset(); replace(config, preset=...)
+    # changes only the name, because every flag of a built config is already set.
+    preset: str | None = field(default=None, compare=False)
     # Hypotheses and loop budgets
-    k: int = 3  # hypotheses per round
+    k: int | None = None  # hypotheses per round; None: the preset's
     max_rounds: int = 4
     max_reads: int = 25
     max_rehyp: int = 2
     max_revisions: int = 2  # M3 BLOCKs before giving up on a write
     wall_clock_s: float = 900.0
     max_output_chars: int = 6000  # tool output kept per read
-    # Mechanism flags: each one is an ablation switch
-    use_h0: bool = True
-    use_eig: bool = True
-    backtracking: bool = True
-    graph_priors: GraphPriors = "almanac"
+    # Mechanism flags: each one is an ablation switch. None takes the preset's value (FULL_METHOD with
+    # the preset's changes); a value passed here wins over it.
+    use_h0: bool | None = None
+    use_eig: bool | None = None
+    backtracking: bool | None = None
+    graph_priors: GraphPriors | None = None
     # At most this many hypotheses per component in a round (None: no limit). Spreading tests rival
     # services earlier, but costs a read when the origin really is the cause; Step 10 measures it.
     per_component: int | None = None
@@ -43,6 +77,11 @@ class DiagnosisConfig:
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
+        name = _preset_name(self.preset)
+        object.__setattr__(self, "preset", name)
+        for key, value in {**FULL_METHOD, **PRESETS[name]}.items():
+            if getattr(self, key) is None:  # not set by the caller: the preset decides
+                object.__setattr__(self, key, value)
         if self.tentative_fixes is None:
             switch = os.environ.get("ARGUS_M2_TENTATIVE_FIXES", "").strip().lower()
             object.__setattr__(self, "tentative_fixes", switch in ("1", "true", "yes", "on"))
@@ -57,17 +96,25 @@ class DiagnosisConfig:
             raise ValueError(f"graph_priors must be off, almanac or hop, not {self.graph_priors!r}")
 
 
-# Each preset only lists what differs from the full method.
-PRESETS: dict[str, dict] = {
-    "greedy": {"k": 1, "use_h0": False, "use_eig": False, "backtracking": False, "graph_priors": "off"},
-    "A2": {"use_eig": False, "backtracking": False, "graph_priors": "off"},
-    "A3": {"backtracking": False, "graph_priors": "off"},
-    "A4": {"graph_priors": "off"},
-    "ach_rca": {},  # A5: everything on, with the Almanac's graph prior
-    "A5-hop": {"graph_priors": "hop"},  # A5 with the hop-graded graph prior
-}
+def _preset_name(given: str | None) -> str:
+    """The preset named in code, else the one ARGUS_M2_PRESET names, else the full method.
+
+    Any other name stops the run, so a typo never runs the wrong version of M2.
+    """
+    if given is not None:
+        source, name = "preset", given
+    else:
+        source, name = PRESET_SWITCH, os.environ.get(PRESET_SWITCH, "").strip() or DEFAULT_PRESET
+    if name not in PRESETS:
+        raise ValueError(f"{source} must be one of {', '.join(PRESETS)}, not {name!r}")
+    return name
 
 
 def preset(name: str, **overrides) -> DiagnosisConfig:
-    """Build a config from a named preset, e.g. preset("greedy", namespace="social-network")."""
-    return replace(DiagnosisConfig(), **{**PRESETS[name], **overrides})
+    """Build a config from a named preset, e.g. preset("greedy", namespace="social-network").
+
+    The name given here wins over ARGUS_M2_PRESET, and so does each override.
+    """
+    if name not in PRESETS:
+        raise KeyError(f"no preset {name!r}: use one of {', '.join(PRESETS)}")
+    return DiagnosisConfig(preset=name, **overrides)

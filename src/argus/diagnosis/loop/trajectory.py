@@ -45,6 +45,7 @@ def to_events(
             "model": getattr(controller.llm, "model", None),  # None: no LLM, everything ran on rules
             "prompt_versions": {task: t.version for task, t in PROMPTS.items()},
             "config": {
+                "preset": cfg.preset,  # the version of M2 (ARGUS_M2_PRESET unless set in code)
                 "k": cfg.k,
                 "use_h0": cfg.use_h0,
                 "use_eig": cfg.use_eig,
