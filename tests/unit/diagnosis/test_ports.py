@@ -20,6 +20,19 @@ def test_guard_blocks_writes_before_the_executor():
     assert reads.calls == []  # never reached the executor
 
 
+def test_guard_blocks_secret_values_before_the_executor():
+    reads = FakeReadExecutor({})
+    result = guarded_run(reads, "kubectl get secret mongodb-pass -n hotel -o yaml")
+    assert result == ReadResult(output="blocked: it could show Secret values", ok=False)
+    assert reads.calls == []  # never reached the executor
+
+
+def test_guard_passes_secret_details():
+    table = "NAME           TYPE     DATA   AGE\nmongodb-pass   Opaque   1      3m"
+    reads = FakeReadExecutor({"kubectl get secrets -n hotel": table})
+    assert guarded_run(reads, "kubectl get secrets -n hotel") == ReadResult(output=table, ok=True)
+
+
 def test_guard_passes_reads():
     reads = FakeReadExecutor({"kubectl get pods": "cart-1 Running"})
     assert guarded_run(reads, "kubectl get pods") == ReadResult(output="cart-1 Running", ok=True)
