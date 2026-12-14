@@ -12,7 +12,7 @@ cleaned before it goes in:
 
 Each task has a template with a version; the version is logged with every call, so results from
 before and after a prompt change can be told apart. Templates are added by later steps
-(score, draft, fix, report); a task with no template makes the adapter fall back to rules.
+(score, draft, fix, report, answer); a task with no template makes the adapter fall back to rules.
 """
 
 import re
@@ -33,6 +33,7 @@ TAGS = (
     "fix_templates",
     "diagnosis",
     "rejected",
+    "others",
 )
 _TAG = re.compile(r"<\s*/?\s*(?:" + "|".join(TAGS) + r")\b[^>]*>", re.IGNORECASE)
 # ASCII control characters (keeping tab and newline), plus zero-width and text-direction marks,
@@ -314,6 +315,47 @@ def render_report(facts: list[str], evidence: list[dict], signals: list[str], co
     )
 
 
+# ---------- answer: the decided diagnosis as an RCA judge checks it (ARGUS_M2_JUDGE_ANSWER) ----------
+
+ANSWER_VERSION = "answer-v1"
+
+
+def render_answer(diagnosis: list[str], evidence: list[dict], signals: list[str], others: list[str]) -> str:
+    """The ANSWER step. The diagnosis is decided; the model states it with the values the reads show.
+    Code checks the answer (loop/answer.py), so these rules are also what makes it pass."""
+    shown = "\n\n".join(f"{e['id']}: {e['command']}\n{e['output']}" for e in evidence)
+    return "\n".join(
+        [
+            "State the root cause of a Kubernetes incident the way an RCA grader checks it. The diagnosis",
+            "in <diagnosis> is decided: restate it precisely, with the exact values that <evidence> and",
+            "<signals> show.",
+            "",
+            "Fields:",
+            "- kind: the Kubernetes kind of the faulty object at the origin (Deployment, StatefulSet,",
+            '  DaemonSet, Service, Node, ConfigMap, PersistentVolumeClaim, NetworkPolicy, ...), or "".',
+            "- mechanism: one sentence on what is wrong with it, with its concrete values: env var names",
+            "  and values, ports, labels and selectors, image tags, resource limits, taints, tolerations,",
+            "  probe settings, exit codes. Copy each exact value character for character, in backticks.",
+            '- effect: one sentence on what this does to requests or users. Say "callers" or "users".',
+            "",
+            "Rules:",
+            "- Use only facts in <diagnosis>, <evidence> and <signals>. Add no cause, and no number they",
+            "  don't show.",
+            "- Name no other component: never write a name listed in <others>, not even as an ordinary word,",
+            "  except inside a backticked value copied from <evidence> or <signals>.",
+            "- At most 60 words in all. Plain text; backticks only around exact values.",
+            "",
+            wrap("diagnosis", "\n".join(diagnosis), cap=2000),
+            wrap("evidence", shown or "(no reads)", cap=READ_OUTPUT_CAP),
+            wrap("signals", "\n".join(signals) or "(none)", cap=2000),
+            wrap("others", "\n".join(others) or "(none)", cap=2000),
+            "",
+            untrusted_note("diagnosis", "evidence", "signals", "others"),
+            'Answer with JSON only: {"kind": "...", "mechanism": "...", "effect": "..."}',
+        ]
+    )
+
+
 # task name -> template. A task with no template means "no LLM for this, use rules".
 PROMPTS: dict[str, Template] = {
     "score": Template(
@@ -324,4 +366,5 @@ PROMPTS: dict[str, Template] = {
     # code checks plus the revise loop catch a wrong value (measured on deepseek-v4-flash, 20 Oct 2026).
     "fix": Template("fix", FIX_VERSION, render_fix, max_tokens=1500, reasoning={"enabled": False}),
     "report": Template("report", REPORT_VERSION, render_report, max_tokens=800, reasoning={"enabled": False}),
+    "answer": Template("answer", ANSWER_VERSION, render_answer, max_tokens=800, reasoning={"enabled": False}),
 }

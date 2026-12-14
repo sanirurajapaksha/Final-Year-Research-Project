@@ -17,7 +17,7 @@
 
 ## Switches
 
-M2 reads five environment variables. A value set in code wins over each of them.
+M2 reads six environment variables. A value set in code wins over each of them.
 
 | Variable | Unset (default) | Set |
 |---|---|---|
@@ -26,6 +26,7 @@ M2 reads five environment variables. A value set in code wins over each of them.
 | `ARGUS_M2_PRESET` | `ach_rca`, the full method | The version of M2 to run: `greedy`, `A2`, `A3`, `A4`, `ach_rca` or `A5-hop` (see `core/config.py`). Any other value stops the run |
 | `ARGUS_M2_TRAJECTORY` | no step-by-step log | `on`: each diagnosis logs every step of the loop (see Trajectory below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. Until the loop reads `use_eig`, `A2` and `A3` run the same.
 
@@ -43,7 +44,7 @@ With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_
 | `llm_call` | one per model call in the loop: task, prompt version and hash, tokens, status |
 | `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals` |
 
-A run that keeps a wrong first leader is anchored. Whether the first leader was wrong needs SREGym's answer, so the scoring script decides that, not M2. The fix and report calls after the loop are not in the trajectory; the agent's run log counts every M2 model call.
+A run that keeps a wrong first leader is anchored. Whether the first leader was wrong needs SREGym's answer, so the scoring script decides that, not M2. The fix, report and answer calls after the loop are not in the trajectory; the agent's run log counts every M2 model call.
 
 ## Sweep
 
@@ -64,3 +65,16 @@ Each problem becomes one line, `component: what is wrong`, with the values the r
 - warning events, with their message, count and when they were last seen.
 
 Only what is wrong now makes a component a suspect: it counts as failing, and each such problem is one signal for the adapter. Past trouble is shown as a line starting "past only": restarts of pods that are all ready now and not restarting again and again, or a warning last seen over 3 minutes ago or on a component that is healthy now. A pod that was just replaced and is still starting is reported as replaced, not as a problem, because SREGym's noise kills pods; a young pod of a deployment changed since it was created still counts, since it is the new version. At most 12 lines, 3 per component, problems now first. Not read yet: nodes, network policies, storage and logs.
+
+## Answer
+
+With `ARGUS_M2_JUDGE_ANSWER=on`, M2 words its top hypothesis the way SREGym's judge checks a diagnosis. The judge answers nine yes/no questions (`rca_checklists.yaml`) on three things, and a run passes at 0.70: where the fault started, what the mechanism is with its concrete values, and whether the answer blames only that component. The SREGym agent sends the judge the top hypothesis's `root_cause` and its first five evidence lines, so (`loop/answer.py`):
+
+- `root_cause` is `<Kind> <name> in namespace <ns>: <what is wrong, with the exact values>. Effect: <what it does>.` An unconfirmed diagnosis starts with `Unconfirmed best guess:`. For example:
+
+  > Deployment geo in namespace hotel: container OOMKilled or crash-looping; the cluster shows: CrashLoopBackOff now: 1/1 pods not ready; 5 restarts, last 40s ago; last exit OOMKilled (exit 137, memory limit 64Mi). Effect: Its pods crash and restart, so requests to it fail or time out.
+
+- The effect names no other component. The judge's own example counts a victim named as failing as blamed, and the ground truths describe impact without names ("callers observe connection failures").
+- The evidence starts with the cluster's lines about the origin (at most 3, from the sweep or M1), then its reads, then the notes. There is no report line: this answer replaces the report, and `report_text` holds it.
+
+The kind comes from code when it can tell: a selector, endpoint or target-port fault is the Service's; otherwise the sweep's kind for the workload, or the workload the hypothesis's test reads. With the model on, it writes the mechanism and the effect (prompt `answer-v1`), and fills in the kind only where code can't tell (never Pod). Code checks its text: every value in backticks and every number must appear in the reads or the cluster's lines it was given, no other component may be named outside such a value, and the two parts must be at most 70 words. Without the model, or when a check fails, a template writes them from the hypothesis's fault, the first cluster line about the origin and an effect chosen by the kind of fault. The answer never changes which hypothesis is on top.

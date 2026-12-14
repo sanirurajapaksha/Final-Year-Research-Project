@@ -35,6 +35,7 @@ class DiagContext(BaseModel):
     failing_path: list[str] = []
     node_status: dict[str, str] = {}  # M1's k8s status per service, e.g. "Running", "CrashLoopBackOff"
     notes: str = ""  # M1's notes, e.g. why the context is empty
+    kinds: dict[str, str] = {}  # workload -> Deployment, StatefulSet or DaemonSet, when M2's sweep ran
 
 
 class HypothesisSpec(BaseModel):

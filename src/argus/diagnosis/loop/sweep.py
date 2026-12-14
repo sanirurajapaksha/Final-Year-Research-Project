@@ -80,6 +80,7 @@ class SweepReport:
     replicas: dict[str, int] = field(default_factory=dict)  # workload -> desired replicas
     names: list[str] = field(default_factory=list)  # every workload and service in the namespace
     changes: list[dict] = field(default_factory=list)  # workloads changed since they were created
+    kinds: dict[str, str] = field(default_factory=dict)  # workload -> Deployment, StatefulSet or DaemonSet
 
     def now(self) -> list[Finding]:
         return [f for f in self.findings if f.now]
@@ -156,6 +157,7 @@ def run_sweep(reads: ReadExecutor, namespace: str, now: datetime | None = None) 
     found += _event_findings(items["events"], pods, known, {f.component for f in found if f.now}, report.at)
     report.findings = _capped(found)
     report.names = _unique([*(w.name for w in workloads), *(p.owner for p in pods), *_names(services)])
+    report.kinds = {w.name: w.kind for w in workloads}
     report.changes = [
         {"workload": w.name, "revision": w.revision, "rolled_out": _ago(w.rolled_out_s)}
         for w in workloads
