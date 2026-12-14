@@ -14,3 +14,53 @@
 **One rule that affects everyone:** `ProposedAction.command` must be the exact string that will run. M3 checks that string, so nothing downstream may rewrite it.
 
 **Internal layout:** up to you. Put tests in `tests/unit/diagnosis/`.
+
+## Switches
+
+M2 reads five environment variables. A value set in code wins over each of them.
+
+| Variable | Unset (default) | Set |
+|---|---|---|
+| `ARGUS_M2_USE_LLM` | M2 runs on its rules only | `1`: M2 may ask the team's model (`ARGUS_LLM_API_KEY`, `ARGUS_LLM_MODEL`) and falls back to its rules |
+| `ARGUS_M2_TENTATIVE_FIXES` | M2 proposes a write only when its reads confirm the cause | `1`: an unconfirmed fix still goes to M3, labelled TENTATIVE. Keep it off wherever the executor is real |
+| `ARGUS_M2_PRESET` | `ach_rca`, the full method | The version of M2 to run: `greedy`, `A2`, `A3`, `A4`, `ach_rca` or `A5-hop` (see `core/config.py`). Any other value stops the run |
+| `ARGUS_M2_TRAJECTORY` | no step-by-step log | `on`: each diagnosis logs every step of the loop (see Trajectory below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+
+`ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. Until the loop reads `use_eig`, `A2` and `A3` run the same.
+
+## Trajectory
+
+With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_trajectory.jsonl` next to the agent's run log: in `AGENT_LOGS_DIR` (SREGym's folder for the run), or in `logs/argus` when that is unset. Each call is its own run, and every line carries its `run` id. If the file can't be written, M2 logs a warning and returns the same diagnosis. The experiment scripts write the same lines, without `blocked`, through `run_logged`.
+
+| Line | What it holds |
+|---|---|
+| `start` | the time, `blocked` (how many commands M3 had blocked: 0 for a first diagnosis), the model, the prompt versions and the config (version of M2, namespace, flags) |
+| `sweep` | with the sweep on: the namespace, its reads (`command`, `ok`, `note`), its lines `now` and `past`, and `changes` (deployments changed since they were created) |
+| `hypothesis` | one per guess: component, layer, fault, test, expected output, source |
+| `init`, `update`, `rehypothesize` | the beliefs after the step and the `leader`, the guess M2 believes most (`H0`: none of them). After the first step also `leader_before` and `switched` |
+| `update` | one per read: the read (`evidence`, `command`, `ok`), the guess it tested (`hyp_id`, `tested_component`), `tests` (`leader` or `rival`), `leader_verdict` (what the read said about the leader) and every guess's grade |
+| `llm_call` | one per model call in the loop: task, prompt version and hash, tokens, status |
+| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals` |
+
+A run that keeps a wrong first leader is anchored. Whether the first leader was wrong needs SREGym's answer, so the scoring script decides that, not M2. The fix and report calls after the loop are not in the trajectory; the agent's run log counts every M2 model call.
+
+## Sweep
+
+With `ARGUS_M2_SWEEP=on`, M2 first reads the app's namespace itself, so it has facts even when M1 sends none. In SREGym runs the telemetry collector is still a stand-in, so for now the sweep is M2's only source there. It runs before ADAPT, and its lines go into M1's context ahead of M1's own. Four reads (`loop/sweep.py`), each through M2's read-only guard, and no model call:
+
+```
+kubectl get pods -n NS -o json
+kubectl get deployments,statefulsets,daemonsets -n NS -o json
+kubectl get services,endpoints -n NS -o json
+kubectl get events -n NS -o json
+```
+
+Each problem becomes one line, `component: what is wrong`, with the values the reads show:
+
+- pods: crash loops, OOMKilled (with the memory limit), image pull errors (with the image), config errors, Unschedulable (with the scheduler's reason), not ready, restarting again and again;
+- workloads: scaled to 0, cannot create pods, rollout stuck, no pods at all;
+- services: selecting no pod (with the closest label a pod has), sending traffic to a port their pods don't declare;
+- warning events, with their message, count and when they were last seen.
+
+Only what is wrong now makes a component a suspect: it counts as failing, and each such problem is one signal for the adapter. Past trouble is shown as a line starting "past only": restarts of pods that are all ready now and not restarting again and again, or a warning last seen over 3 minutes ago or on a component that is healthy now. A pod that was just replaced and is still starting is reported as replaced, not as a problem, because SREGym's noise kills pods; a young pod of a deployment changed since it was created still counts, since it is the new version. At most 12 lines, 3 per component, problems now first. Not read yet: nodes, network policies, storage and logs.
