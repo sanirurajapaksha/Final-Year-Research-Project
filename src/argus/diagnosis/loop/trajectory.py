@@ -45,17 +45,20 @@ def run_logged(
     return result, events[-1]
 
 
-def run_and_save(controller: Controller, ctx: DiagContext, path: Path, **start) -> LoopResult:
+def run_and_save(
+    controller: Controller, ctx: DiagContext, path: Path, sweep: dict | None = None, **start
+) -> LoopResult:
     """Run the loop and append its trajectory to `path` under a new run id: the live-run version.
 
-    `start` adds fields to the start line, e.g. how many commands M3 had blocked. A trajectory that
-    can't be built or written is only warned about: the log must never cost the diagnosis.
+    `sweep` is what M2's sweep read and found (its own line after the start line); `start` adds fields
+    to the start line, e.g. how many commands M3 had blocked. A trajectory that can't be built or
+    written is only warned about: the log must never cost the diagnosis.
     """
     result, timing = _timed(controller, ctx)
     run = uuid.uuid4().hex[:12]
     try:
         start_line = {**timing["start"], **start}
-        events = to_events(result, controller, run, timing["elapsed_ms"], timing["calls"], start_line)
+        events = to_events(result, controller, run, timing["elapsed_ms"], timing["calls"], start_line, sweep)
         append(path, events)
     except Exception:  # a full disk, a bad folder or a bug in this file loses the log, not the diagnosis
         logger.warning("M2 trajectory not written to %s", path, exc_info=True)
@@ -94,6 +97,7 @@ def to_events(
     elapsed_ms: float,
     calls: list[dict] | None = None,
     start: dict | None = None,
+    sweep: dict | None = None,
 ) -> list[dict]:
     cfg = controller.cfg
     events = [
@@ -113,9 +117,12 @@ def to_events(
                 "graph_priors": cfg.graph_priors,
                 "per_component": cfg.per_component,
                 "generator": cfg.generator,
+                "sweep": cfg.sweep,
             },
         }
     ]
+    if sweep is not None:  # what M2's own first look read and found, before any guess
+        events.append({"run": run, "event": "sweep", **sweep})
     events += [{"run": run, "event": "hypothesis", **h.model_dump()} for h in result.hypotheses.values()]
     evidence = {e.id: e for e in result.evidence}
     for step, before, leader in _leaders(result.belief.history):

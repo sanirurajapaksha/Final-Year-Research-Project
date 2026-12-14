@@ -1,7 +1,7 @@
 """M2 entry point: M1's SemanticContext in, ranked hypotheses and proposed actions out.
 
 diagnose() is the only place M2's internal models are turned into the shared contracts:
-ADAPT (context_adapter) -> loop (controller) -> convert (this file).
+SWEEP (sweep, if ARGUS_M2_SWEEP is on) -> ADAPT (context_adapter) -> loop (controller) -> convert (here).
 diagnose_report() runs the same thing and returns plain data for the dashboard.
 """
 
@@ -22,6 +22,7 @@ from argus.diagnosis.loop.controller import Controller, LoopResult
 from argus.diagnosis.loop.llm_fixer import FixProposer
 from argus.diagnosis.loop.report import ReportWriter, top_verdicts
 from argus.diagnosis.loop.scorer import RuleScorer
+from argus.diagnosis.loop.sweep import run_sweep
 from argus.diagnosis.loop.trajectory import live_path, run_and_save
 from argus.diagnosis.ports.base import LLMClient, ReadExecutor
 from argus.diagnosis.ports.openrouter import llm_from_env
@@ -94,15 +95,20 @@ def _run(
     reads: ReadExecutor | None,
     blocked: int = 0,
 ) -> tuple[DiagContext, LoopResult, FixProposer]:
-    ctx = adapt(context, cfg.namespace, scheme="hop" if cfg.graph_priors == "hop" else "almanac")
     if llm is None:  # M4's plain diagnose(context): rules, unless ARGUS_M2_USE_LLM turns the LLM on
         settings = load_settings()
         llm = llm_from_env(settings.llm_model) if settings.m2_use_llm else None
     controller = Controller(cfg, llm=llm, reads=reads, scorer=RuleScorer())
+    # SWEEP (ARGUS_M2_SWEEP): M2's own first look at the namespace, added to M1's context.
+    swept = run_sweep(controller.reads, cfg.namespace) if cfg.sweep else None
+    if swept is not None:
+        context = swept.merge(context)
+    ctx = adapt(context, cfg.namespace, scheme="hop" if cfg.graph_priors == "hop" else "almanac")
     fixer = FixProposer(controller.llm, controller.reads, cfg.max_revisions)  # same LLM and cluster
     if cfg.trajectory:  # ARGUS_M2_TRAJECTORY: every step of the loop goes to a file next to the run log
         # `blocked` is how many commands M3 had blocked: 0 is a first diagnosis, more is a re-diagnosis.
-        return ctx, run_and_save(controller, ctx, live_path(), blocked=blocked), fixer
+        sweep = swept.summary() if swept is not None else None
+        return ctx, run_and_save(controller, ctx, live_path(), sweep=sweep, blocked=blocked), fixer
     return ctx, controller.run(ctx), fixer
 
 

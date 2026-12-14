@@ -20,6 +20,7 @@ GraphPriors = Literal["off", "almanac", "hop"]
 PRESET_SWITCH = "ARGUS_M2_PRESET"  # the environment variable that picks the version of M2
 DEFAULT_PRESET = "ach_rca"
 TRAJECTORY_SWITCH = "ARGUS_M2_TRAJECTORY"  # on: diagnose() logs every step of the loop to a file
+SWEEP_SWITCH = "ARGUS_M2_SWEEP"  # on: diagnose() first reads the app's namespace itself (loop/sweep.py)
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -82,6 +83,10 @@ class DiagnosisConfig:
     # ARGUS_M2_TRAJECTORY (off unless set). Logging only: it never changes the diagnosis, so it is not
     # compared.
     trajectory: bool | None = field(default=None, compare=False)
+    # Before drafting, read the namespace's pods, workloads, services and events (four reads) and add
+    # what is wrong to M1's context, so M2 has facts even when M1 sends none. None reads ARGUS_M2_SWEEP
+    # (off unless set). Every version of M2 gets the same sweep, so it is not a preset flag.
+    sweep: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -95,6 +100,8 @@ class DiagnosisConfig:
             object.__setattr__(self, "tentative_fixes", switch in ON)
         if self.trajectory is None:
             object.__setattr__(self, "trajectory", _switch_on(TRAJECTORY_SWITCH))
+        if self.sweep is None:
+            object.__setattr__(self, "sweep", _switch_on(SWEEP_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")

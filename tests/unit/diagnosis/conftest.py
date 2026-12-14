@@ -28,6 +28,12 @@ def no_trajectory_from_the_shell(monkeypatch):
     monkeypatch.delenv("AGENT_LOGS_DIR", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_sweep_from_the_shell(monkeypatch):
+    """M2's unit tests sweep a namespace only where a test asks for it."""
+    monkeypatch.delenv("ARGUS_M2_SWEEP", raising=False)
+
+
 @pytest.fixture
 def m2_context():
     """Load an M2 context fixture by name: m2_context("cart_addr") -> (SemanticContext, truth dict)."""
