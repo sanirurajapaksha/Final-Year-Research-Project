@@ -7,9 +7,10 @@ against the ground truth, and answers nine yes/no questions in three groups; a r
   - scope: no other component blamed, and an impact that fits the fault.
 So the answer has three parts:
     <Kind> <name> in namespace <ns>: <what is wrong, with its exact values>. Effect: <what it does>.
-The effect names no other component: the judge's own example counts "frontend, cart and recommendation
-are all failing" as blaming cart and recommendation, and the ground truths describe the impact without
-names ("callers observe connection failures").
+A node has no namespace, so a node's answer leaves that part out. The effect names no other component:
+the judge's own example counts "frontend, cart and recommendation are all failing" as blaming cart and
+recommendation, and the ground truths describe the impact without names ("callers observe connection
+failures").
 
 The diagnosis is already decided; this step only states it. The LLM may write the mechanism and the
 effect, and code checks them: every value in backticks and every number must appear in the reads or in
@@ -50,20 +51,27 @@ KINDS = {
     **dict.fromkeys(("ingress", "ingresses", "ing"), "Ingress"),
 }
 WORKLOADS = {"Deployment", "StatefulSet", "DaemonSet"}
+CLUSTER_KINDS = {"Node", "PersistentVolume", "StorageClass"}  # kinds with no namespace
 SERVICE_WORDS = ("selector", "endpoint", "targetport", "target port")  # faults that live in a Service
+# A pod's node selector and a network policy's pod selector are not a Service's selector.
+OTHER_SELECTORS = re.compile(r"(?:node|pod)\s?selector")
 
 # What a fault does, by the words of its layer and fault (the first match wins). No other component is
 # named: only "it", its pods and the requests to it.
 EFFECTS = [
     (("image", "pull"), "its pods can't start, so requests to it fail"),
     (
-        ("taint", "toleration", "schedul", "pending", "affinity"),
+        ("taint", "toleration", "schedul", "pending", "affinity", "nodeselector", "node selector", "cordon"),
         "its pods can't be scheduled, so it runs short of capacity and requests to it fail or degrade",
     ),
     (SERVICE_WORDS, "requests sent to it fail with connection errors or timeouts"),
     (
         ("env", "address", "config", "secret", "probe"),
         "it can't work as configured, so requests that need it fail",
+    ),
+    (
+        ("kubelet", "notready", "node not ready", "diskpressure", "memorypressure", "pidpressure"),
+        "the pods on it stop being served, so requests to them fail or time out",
     ),
     (("network", "dns", "port"), "requests sent to it fail with connection errors or timeouts"),
     (
@@ -189,7 +197,7 @@ def origin_kind(top: HypothesisSpec, ctx: DiagContext) -> str:
     test reads (kubectl get deployment geo), else nothing: a list of pods names no workload.
     """
     kind, name = read_target(top.test)
-    words = f"{top.layer} {top.fault}".lower()
+    words = OTHER_SELECTORS.sub("", f"{top.layer} {top.fault}".lower())
     if any(w in words for w in SERVICE_WORDS) or (kind == "Service" and name in ("", top.component)):
         return "Service"
     if top.component in ctx.kinds:
@@ -228,12 +236,11 @@ def effect_of(top: HypothesisSpec) -> str:
 
 
 def compose(kind: str, component: str, namespace: str, parts: AnswerParts) -> str:
-    """ "Deployment geo in namespace hotel: <mechanism>. Effect: <effect>." """
+    """ "Deployment geo in namespace hotel: <mechanism>. Effect: <effect>." A node has no namespace."""
     where = f"{kind} {component}" if kind else component
-    return (
-        f"{where} in namespace {namespace}: {_sentence(parts.mechanism)} "
-        f"Effect: {_sentence(parts.effect, capital=True)}"
-    )
+    if kind not in CLUSTER_KINDS:
+        where += f" in namespace {namespace}"
+    return f"{where}: {_sentence(parts.mechanism)} Effect: {_sentence(parts.effect, capital=True)}"
 
 
 def _template_mechanism(top: HypothesisSpec, facts: list[str]) -> str:

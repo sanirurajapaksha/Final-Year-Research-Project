@@ -9,7 +9,7 @@ from argus.contracts import SemanticContext
 from argus.diagnosis.core.config import JUDGE_ANSWER_SWITCH, DiagnosisConfig
 from argus.diagnosis.core.models import Candidate, DiagContext, Evidence, HypothesisSpec
 from argus.diagnosis.loop import sweep
-from argus.diagnosis.loop.answer import UNCONFIRMED, AnswerWriter, read_target
+from argus.diagnosis.loop.answer import UNCONFIRMED, AnswerWriter, effect_of, origin_kind, read_target
 from argus.diagnosis.loop.sweep import READS
 from argus.diagnosis.ports.fakes import FakeLLM, FakeReadExecutor
 from argus.diagnosis.service import diagnose, diagnose_report
@@ -130,6 +130,53 @@ def test_the_kind_comes_from_the_sweep_else_from_the_workload_the_test_reads_els
 )
 def test_read_target_finds_the_kind_and_name_a_read_looks_at(command, target):
     assert read_target(command) == target
+
+
+def fault(
+    component: str, words: str, test: str = "kubectl describe pods -n hotel -l app=geo"
+) -> HypothesisSpec:
+    return HypothesisSpec(id="H1", component=component, layer="k8s", fault=words, test=test)
+
+
+def test_a_nodes_answer_names_no_namespace():
+    line = (
+        "kind-worker: node NotReady now: Kubelet stopped posting node status (NodeStatusUnknown); "
+        "it runs 1 of this namespace's pods (geo)"
+    )
+    spec = fault("kind-worker", "node NotReady: kubelet stopped", "kubectl describe node kind-worker")
+    ctx = context(line, kinds={"kind-worker": "Node", "geo": "Deployment"})
+    text = AnswerWriter().write(spec, True, [], {}, ctx).text
+    assert text.startswith(
+        "Node kind-worker: node NotReady: kubelet stopped; the cluster shows: node NotReady now"
+    )
+    assert "namespace hotel" not in text
+    assert text.endswith("Effect: The pods on it stop being served, so requests to them fail or time out.")
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "nodeSelector disktype=ssd matches no node",
+        "network policy deny-geo: its podSelector app=geo blocks all incoming traffic",
+    ],
+)
+def test_a_node_or_pod_selector_is_not_a_services_selector(words):
+    assert origin_kind(fault("geo", words), context(kinds={"geo": "Deployment"})) == "Deployment"
+    assert origin_kind(fault("geo", "Service selector app=geo matches no pod"), context()) == "Service"
+
+
+@pytest.mark.parametrize(
+    ("words", "effect"),
+    [
+        ("node kind-worker NotReady: kubelet stopped", "the pods on it stop being served"),
+        ("node has DiskPressure", "the pods on it stop being served"),
+        ("nodeSelector disktype=ssd matches no node", "its pods can't be scheduled"),
+        ("node kind-worker cordoned", "its pods can't be scheduled"),
+        ("container OOMKilled under memory pressure", "its pods crash and restart"),
+    ],
+)
+def test_a_faults_effect_fits_faults_below_the_app(words, effect):
+    assert effect_of(fault("geo", words)).startswith(effect)
 
 
 def test_an_unconfirmed_diagnosis_says_so_first():

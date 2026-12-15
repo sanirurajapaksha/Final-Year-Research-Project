@@ -25,7 +25,7 @@ M2 reads six environment variables. A value set in code wins over each of them.
 | `ARGUS_M2_TENTATIVE_FIXES` | M2 proposes a write only when its reads confirm the cause | `1`: an unconfirmed fix still goes to M3, labelled TENTATIVE. Keep it off wherever the executor is real |
 | `ARGUS_M2_PRESET` | `ach_rca`, the full method | The version of M2 to run: `greedy`, `A2`, `A3`, `A4`, `ach_rca` or `A5-hop` (see `core/config.py`). Any other value stops the run |
 | `ARGUS_M2_TRAJECTORY` | no step-by-step log | `on`: each diagnosis logs every step of the loop (see Trajectory below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
-| `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace and the nodes, volumes and network policies under it itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. Until the loop reads `use_eig`, `A2` and `A3` run the same.
@@ -48,23 +48,36 @@ A run that keeps a wrong first leader is anchored. Whether the first leader was 
 
 ## Sweep
 
-With `ARGUS_M2_SWEEP=on`, M2 first reads the app's namespace itself, so it has facts even when M1 sends none. In SREGym runs the telemetry collector is still a stand-in, so for now the sweep is M2's only source there. It runs before ADAPT, and its lines go into M1's context ahead of M1's own. Four reads (`loop/sweep.py`), each through M2's read-only guard, and no model call:
+With `ARGUS_M2_SWEEP=on`, M2 first reads the cluster itself, so it has facts even when M1 sends none. In SREGym runs the telemetry collector is still a stand-in, so for now the sweep is M2's only source there. It runs before ADAPT, and its lines go into M1's context ahead of M1's own. There are eight reads, each through M2's read-only guard, and no model call. Six are of the app's namespace and two are of the cluster below it:
 
 ```
 kubectl get pods -n NS -o json
 kubectl get deployments,statefulsets,daemonsets -n NS -o json
 kubectl get services,endpoints -n NS -o json
 kubectl get events -n NS -o json
+kubectl get networkpolicies.networking.k8s.io -n NS -o json
+kubectl get persistentvolumeclaims -n NS -o json
+kubectl get nodes -o json
+kubectl get persistentvolumes,storageclasses -o json
 ```
 
-Each problem becomes one line, `component: what is wrong`, with the values the reads show:
+Each problem becomes one line, `component: what is wrong`, with the values the reads show. The checks on the app's own objects are in `loop/sweep.py`:
 
-- pods: crash loops, OOMKilled (with the memory limit), image pull errors (with the image), config errors, Unschedulable (with the scheduler's reason), not ready, restarting again and again;
+- pods: crash loops, OOMKilled (with the memory limit), image pull errors (with the image), config errors, Unschedulable (with the scheduler's reason), not ready, restarting again and again, or bound to a node that doesn't exist;
 - workloads: scaled to 0, cannot create pods, rollout stuck, no pods at all;
 - services: selecting no pod (with the closest label a pod has), sending traffic to a port their pods don't declare;
-- warning events, with their message, count and when they were last seen.
+- warning events, with their message, count and when they were last seen. A volume claim's warning goes to the workload that mounts it.
 
-Only what is wrong now makes a component a suspect: it counts as failing, and each such problem is one signal for the adapter. Past trouble is shown as a line starting "past only": restarts of pods that are all ready now and not restarting again and again, or a warning last seen over 3 minutes ago or on a component that is healthy now. A pod that was just replaced and is still starting is reported as replaced, not as a problem, because SREGym's noise kills pods; a young pod of a deployment changed since it was created still counts, since it is the new version. At most 12 lines, 3 per component, problems now first. Not read yet: nodes, network policies, storage and logs.
+The checks below the app are in `loop/below.py`. Each line goes on the workload it hurts, except for a troubled node and a policy over many workloads, which get lines of their own:
+
+- **Where pods can go:** for a workload whose pods the scheduler can't place, why each node refuses them. The reasons are a taint they don't tolerate (with the pods' own tolerations), a node label they need, node affinity, a size no node has, or a node that is cordoned or NotReady. For example: `geo: no node can take its pods now: node kind-worker: taint sre-fault=blocked:NoSchedule not tolerated; its pods tolerate only dummy-key:NoSchedule`. A control-plane node that refuses app pods by design is named only when there is no other node. If some node passes every check, the line is left out: the pods are waiting for room, and the scheduler's own reason in the pod line says so.
+- **Nodes:** a node that is NotReady, or under memory, disk or PID pressure, or with its network down. It is a component of its own, kind Node, and a suspect while it runs the app's pods (or, when not ready, while they wait for a node). Otherwise it gets a line that blames nothing.
+- **Network policies:** a policy that blocks all incoming or all outgoing traffic, lets in only pods that don't exist (with the closest label), lets in only a port the pods don't serve on, or lets the pods out only on ports that leave out DNS. A policy over the whole namespace, or over more than 3 workloads, is a component of its own, kind NetworkPolicy. A policy that lets some callers in is not judged, because M2 can't tell a needed caller from one kept out on purpose.
+- **Storage:** a volume claim that is missing, Pending, Lost, or bound to a volume only a missing or unready node can use. For a Pending claim the line gives the reason when the reads show it: no such storage class, no default class, or no free volume. A claim that waits for its pod to be placed is not blamed. A claim one writer may use (ReadWriteOnce) and two workloads mount is named on the workload that fails.
+
+Only what is wrong now makes a component a suspect: it counts as failing, and each such problem is one signal for the adapter. Past trouble is shown as a line starting "past only": restarts of pods that are all ready now and not restarting again and again, or a warning last seen over 3 minutes ago or on a component that is healthy now. A pod that was just replaced and is still starting is reported as replaced, not as a problem, because SREGym's noise kills pods. A young pod of a deployment changed since it was created still counts, since it is the new version. At most 12 lines, 3 per component, problems now first.
+
+A read that fails or is refused is noted and skipped, and nothing is concluded from its empty list: a claim is called missing only if the claims were read. On SREGym the reads go through its API proxy. The proxy blocks only proxying into a node's kubelet, so `get nodes` passes; whether the agent's account may list nodes, volumes and storage classes on our cluster is not yet checked live. Not read yet: logs, and Calico's own policies (`crd.projectcalico.org`).
 
 ## Answer
 
@@ -77,4 +90,4 @@ With `ARGUS_M2_JUDGE_ANSWER=on`, M2 words its top hypothesis the way SREGym's ju
 - The effect names no other component. The judge's own example counts a victim named as failing as blamed, and the ground truths describe impact without names ("callers observe connection failures").
 - The evidence starts with the cluster's lines about the origin (at most 3, from the sweep or M1), then its reads, then the notes. There is no report line: this answer replaces the report, and `report_text` holds it.
 
-The kind comes from code when it can tell: a selector, endpoint or target-port fault is the Service's; otherwise the sweep's kind for the workload, or the workload the hypothesis's test reads. With the model on, it writes the mechanism and the effect (prompt `answer-v1`), and fills in the kind only where code can't tell (never Pod). Code checks its text: every value in backticks and every number must appear in the reads or the cluster's lines it was given, no other component may be named outside such a value, and the two parts must be at most 70 words. Without the model, or when a check fails, a template writes them from the hypothesis's fault, the first cluster line about the origin and an effect chosen by the kind of fault. The answer never changes which hypothesis is on top.
+The kind comes from code when it can tell: a selector, endpoint or target-port fault is the Service's, though a pod's node selector or a policy's pod selector is not; otherwise the sweep's kind for the component (a workload's kind, or Node or NetworkPolicy), or the workload the hypothesis's test reads. A node has no namespace, so a node's answer names none. With the model on, it writes the mechanism and the effect (prompt `answer-v1`), and fills in the kind only where code can't tell (never Pod). Code checks its text: every value in backticks and every number must appear in the reads or the cluster's lines it was given, no other component may be named outside such a value, and the two parts must be at most 70 words. Without the model, or when a check fails, a template writes them from the hypothesis's fault, the first cluster line about the origin and an effect chosen by the kind of fault. The answer never changes which hypothesis is on top.
