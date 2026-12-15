@@ -8,7 +8,7 @@ import pytest
 from argus.contracts import AnomalySignal, SemanticContext, ServiceNode
 from argus.diagnosis.core.config import SWEEP_SWITCH, DiagnosisConfig
 from argus.diagnosis.core.readonly import is_read_only
-from argus.diagnosis.loop import sweep
+from argus.diagnosis.loop import below, sweep
 from argus.diagnosis.loop.context_adapter import adapt
 from argus.diagnosis.loop.sweep import MAX_LINES, PER_COMPONENT, READS, run_sweep
 from argus.diagnosis.ports.fakes import FakeReadExecutor
@@ -52,11 +52,13 @@ def pod(
     image: str | None = None,
     unscheduled: str | None = None,
     deleting: bool = False,
+    spec: dict | None = None,
 ) -> dict:
     """A pod of the Deployment `workload`: owned by its ReplicaSet <workload>-5c8f9d.
 
     waiting: (reason, message) of its container now; last: (reason, exit code, seconds ago) of the
-    container's previous run; unscheduled: the scheduler's message when no node can take it.
+    container's previous run; unscheduled: the scheduler's message when no node can take it;
+    spec: more of the pod's spec (nodeName, tolerations, nodeSelector, affinity, volumes).
     """
     state: dict = {"waiting": {"reason": waiting[0], "message": waiting[1]}} if waiting else {"running": {}}
     container_status: dict = {"name": workload, "ready": ready, "restartCount": restarts, "state": state}
@@ -88,7 +90,7 @@ def pod(
     return {
         "kind": "Pod",
         "metadata": meta,
-        "spec": {"containers": [container]},
+        "spec": {"containers": [container], **(spec or {})},
         "status": {
             "phase": phase,
             "conditions": conditions,
@@ -117,18 +119,131 @@ def event(kind: str, name: str, reason: str, message: str, seconds_ago: float, c
     }
 
 
-def cluster(pods=(), workloads=(), services=(), events=(), more: dict | None = None) -> FakeReadExecutor:
-    """The four sweep reads answering from these objects, plus any `more` command -> output."""
+def node(
+    name: str = "kind-worker",
+    *,
+    ready: bool = True,
+    why: tuple[str, str] = ("", ""),
+    pressure: tuple[str, ...] = (),
+    taints: tuple[dict, ...] = (),
+    labels: dict | None = None,
+    cordoned: bool = False,
+    cpu: str = "8",
+    memory: str = "16Gi",
+) -> dict:
+    """A node. why: (reason, message) of its Ready condition; pressure: conditions that are True."""
+    conditions = [
+        {"type": "Ready", "status": "True" if ready else "Unknown", "reason": why[0], "message": why[1]}
+    ]
+    conditions += [
+        {"type": c, "status": "True", "reason": f"KubeletHas{c}", "message": f"kubelet has {c}"}
+        for c in pressure
+    ]
+    return {
+        "kind": "Node",
+        "metadata": {"name": name, "labels": {"kubernetes.io/hostname": name, **(labels or {})}},
+        "spec": {"taints": list(taints), **({"unschedulable": True} if cordoned else {})},
+        "status": {"conditions": conditions, "allocatable": {"cpu": cpu, "memory": memory, "pods": "110"}},
+    }
+
+
+CONTROL_PLANE = node(
+    "kind-control-plane",
+    taints=({"key": "node-role.kubernetes.io/control-plane", "effect": "NoSchedule"},),
+    labels={"node-role.kubernetes.io/control-plane": ""},
+)
+
+
+def policy(
+    name: str, selector: dict, *, ingress=None, egress=None, types=("Ingress",), age: float = 240
+) -> dict:
+    spec: dict = {"podSelector": selector, "policyTypes": list(types)}
+    if ingress is not None:
+        spec["ingress"] = ingress
+    if egress is not None:
+        spec["egress"] = egress
+    return {
+        "kind": "NetworkPolicy",
+        "metadata": {"name": name, "creationTimestamp": stamp(age)},
+        "spec": spec,
+    }
+
+
+def claim(
+    name: str, *, phase: str = "Bound", storage_class: str | None = "standard", volume: str = ""
+) -> dict:
+    spec: dict = {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}
+    if storage_class is not None:
+        spec["storageClassName"] = storage_class
+    if volume:
+        spec["volumeName"] = volume
+    return {
+        "kind": "PersistentVolumeClaim",
+        "metadata": {"name": name},
+        "spec": spec,
+        "status": {"phase": phase},
+    }
+
+
+def volume(name: str, *, hostname: str) -> dict:
+    """A bound local volume that can be used only on node `hostname`."""
+    term = {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": [hostname]}]}
+    return {
+        "kind": "PersistentVolume",
+        "metadata": {"name": name},
+        "spec": {
+            "storageClassName": "standard",
+            "capacity": {"storage": "1Gi"},
+            "accessModes": ["ReadWriteOnce"],
+            "nodeAffinity": {"required": {"nodeSelectorTerms": [term]}},
+        },
+        "status": {"phase": "Bound"},
+    }
+
+
+def storage_class(name: str = "standard", *, default: bool = True, waits: bool = True) -> dict:
+    annotations = {"storageclass.kubernetes.io/is-default-class": "true"} if default else {}
+    return {
+        "kind": "StorageClass",
+        "metadata": {"name": name, "annotations": annotations},
+        "provisioner": "rancher.io/local-path",
+        "volumeBindingMode": "WaitForFirstConsumer" if waits else "Immediate",
+    }
+
+
+def mounts(claim_name: str) -> dict:
+    """A pod spec part that mounts the volume claim `claim_name`."""
+    return {"volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim_name}}]}
+
+
+def cluster(
+    pods=(),
+    workloads=(),
+    services=(),
+    events=(),
+    *,
+    nodes=(),
+    policies=(),
+    claims=(),
+    volumes=(),
+    more: dict | None = None,
+) -> FakeReadExecutor:
+    """The eight sweep reads answering from these objects, plus any `more` command -> output."""
 
     def as_list(items) -> str:
         return json.dumps({"apiVersion": "v1", "kind": "List", "items": list(items)})
 
-    outputs = {
-        READS["pods"].format(ns=NS): as_list(pods),
-        READS["workloads"].format(ns=NS): as_list(workloads),
-        READS["services"].format(ns=NS): as_list(services),
-        READS["events"].format(ns=NS): as_list(events),
+    objects = {
+        "pods": pods,
+        "workloads": workloads,
+        "services": services,
+        "events": events,
+        "policies": policies,
+        "claims": claims,
+        "nodes": nodes,
+        "volumes": volumes,
     }
+    outputs = {READS[what].format(ns=NS): as_list(items) for what, items in objects.items()}
     return FakeReadExecutor({**outputs, **(more or {})})
 
 
@@ -163,10 +278,14 @@ def test_failed_and_unreadable_reads_are_noted_and_skipped():
         ("workloads", False),
         ("services", False),
         ("events", False),
+        ("policies", False),
+        ("claims", False),
+        ("nodes", False),
+        ("volumes", False),
     ]
     assert report.reads[0]["note"] == "unreadable output (not a JSON list)"
     assert report.reads[1]["note"] == "unavailable"  # what the fake cluster says for an unknown read
-    assert report.note() == "M2's sweep of hotel: 0/4 reads ok, 0 problem(s) now, 0 in the past only"
+    assert report.note() == "M2's sweep of hotel: 0/8 reads ok, 0 problem(s) now, 0 in the past only"
 
 
 # ---------- pods: what is wrong now, with the values ----------
@@ -363,7 +482,7 @@ def test_merge_puts_the_sweep_first_and_keeps_everything_m1_sent():
     assert [(s.service, s.source, s.name) for s in merged.kept_signals] == [
         ("geo", "k8s", "CrashLoopBackOff")
     ]
-    assert merged.notes == "from M1; M2's sweep of hotel: 4/4 reads ok, 1 problem(s) now, 0 in the past only"
+    assert merged.notes == "from M1; M2's sweep of hotel: 8/8 reads ok, 1 problem(s) now, 0 in the past only"
 
 
 def test_merge_keeps_m1_signal_lines_when_m1_sent_no_anomaly_lines():
@@ -380,6 +499,413 @@ def test_past_trouble_is_shown_but_makes_no_suspect():
     merged = report.merge(SemanticContext())
     assert merged.anomalies == lines(report, now=False) and merged.failing_services == []
     assert merged.kept_signals == []
+
+
+# ---------- below the app: nodes ----------
+
+KUBELET_DOWN = ("NodeStatusUnknown", "Kubelet stopped posting node status.")
+
+
+def stuck(workload: str = "geo", spec: dict | None = None, message: str = "0/2 nodes are available") -> dict:
+    """A pod of `workload` that the scheduler can't place."""
+    return pod(workload, ready=False, phase="Pending", unscheduled=message, spec=spec)
+
+
+def test_a_node_that_is_not_ready_is_a_suspect_while_it_runs_the_apps_pods():
+    down = node(ready=False, why=KUBELET_DOWN)
+    report = run_sweep(cluster(pods=[pod("geo", spec={"nodeName": "kind-worker"})], nodes=[down]), NS, NOW)
+    assert lines(report) == [
+        "kind-worker: node NotReady now: Kubelet stopped posting node status (NodeStatusUnknown); "
+        "it runs 1 of this namespace's pods (geo)"
+    ]
+    assert report.kinds == {"kind-worker": "Node"}  # so an answer about it names a Node, with no namespace
+    assert report.merge(SemanticContext()).failing_services == ["kind-worker"]
+
+
+def test_a_node_that_is_not_ready_is_a_suspect_while_the_apps_pods_wait_for_a_node():
+    unreachable = {"key": "node.kubernetes.io/unreachable", "effect": "NoSchedule"}
+    down = node(ready=False, why=KUBELET_DOWN, taints=(unreachable,))
+    report = run_sweep(cluster(pods=[stuck()], nodes=[down]), NS, NOW)
+    assert lines(report)[0] == (
+        "kind-worker: node NotReady now: Kubelet stopped posting node status (NodeStatusUnknown); "
+        "1 of this namespace's pods wait for a node (geo)"
+    )
+    # Kubernetes' own unreachable taint is not repeated: "NotReady" already says it.
+    assert "geo: no node can take its pods now: node kind-worker: NotReady" in lines(report)
+
+
+def test_a_node_under_pressure_that_runs_none_of_the_apps_pods_blames_nothing():
+    busy = node("kind-worker2", pressure=("DiskPressure",))
+    report = run_sweep(
+        cluster(pods=[pod("geo", spec={"nodeName": "kind-worker"})], nodes=[node(), busy]), NS, NOW
+    )
+    assert lines(report) == []
+    assert lines(report, now=False) == [
+        "kind-worker2: node DiskPressure now: kubelet has DiskPressure (KubeletHasDiskPressure), "
+        "but it runs none of this namespace's pods"
+    ]
+
+
+def test_a_pod_bound_to_a_node_that_does_not_exist_is_a_suspect_even_when_young():
+    lost = pod("geo", age=30, ready=False, phase="Pending", spec={"nodeName": "kind-worker9"})
+    report = run_sweep(cluster(pods=[lost], nodes=[node()]), NS, NOW)
+    assert lines(report) == [
+        "geo: NodeNotFound now: 1/1 pods not ready; bound to node kind-worker9, which does not exist"
+    ]
+    # Without the node list nothing proves the node is gone: a young pod still looks just replaced.
+    unknown = run_sweep(cluster(pods=[lost]), NS, NOW)
+    assert lines(unknown) == [] and lines(unknown, now=False) == [
+        "geo: a pod was replaced 30s ago and is still starting"
+    ]
+
+
+# ---------- below the app: why no node takes a pod ----------
+
+TAINTED = node(taints=({"key": "sre-fault", "value": "blocked", "effect": "NoSchedule"},))
+TOLERATES_DUMMY = {
+    "tolerations": [
+        {"key": "dummy-key", "operator": "Exists", "effect": "NoSchedule"},
+        # Kubernetes adds this one to every pod: it is not the pod's own, so it isn't listed.
+        {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300,
+        },
+    ]
+}
+
+
+def test_an_untolerated_taint_is_named_with_the_pods_own_tolerations():
+    report = run_sweep(cluster(pods=[stuck(spec=TOLERATES_DUMMY)], nodes=[CONTROL_PLANE, TAINTED]), NS, NOW)
+    placed = [f for f in report.findings if f.signal == "untolerated_taint"]
+    assert [f.line() for f in placed] == [
+        "geo: no node can take its pods now: node kind-worker: taint sre-fault=blocked:NoSchedule not "
+        "tolerated; its pods tolerate only dummy-key:NoSchedule"
+    ]
+    assert placed[0].now
+    # The control-plane node refuses app pods by design, so it isn't named while another node exists.
+    assert not any("kind-control-plane" in line for line in lines(report))
+
+
+ON_NODE_9 = {
+    "nodeSelectorTerms": [
+        {
+            "matchExpressions": [
+                {"key": "kubernetes.io/hostname", "operator": "In", "values": ["kind-worker9"]}
+            ]
+        }
+    ]
+}
+TOO_BIG = [{"name": "geo", "image": "geo:1.0", "resources": {"requests": {"cpu": "100", "memory": "1Gi"}}}]
+
+
+@pytest.mark.parametrize(
+    ("spec", "reason", "signal"),
+    [
+        ({"nodeSelector": {"disktype": "ssd"}}, "no label disktype=ssd", "node_selector_mismatch"),
+        (
+            {"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": ON_NODE_9}}},
+            "node affinity kubernetes.io/hostname In [kind-worker9] not met",
+            "node_affinity_mismatch",
+        ),
+        ({"containers": TOO_BIG}, "cpu 8 allocatable, its pods request 100", "too_big_for_nodes"),
+    ],
+)
+def test_why_no_node_takes_the_pods_names_the_exact_values(spec, reason, signal):
+    report = run_sweep(cluster(pods=[stuck(spec=spec)], nodes=[CONTROL_PLANE, node()]), NS, NOW)
+    placed = [f.line() for f in report.findings if f.signal == signal]
+    assert placed == [f"geo: no node can take its pods now: node kind-worker: {reason}"]
+
+
+def test_cordoned_and_unready_nodes_are_named_by_their_state_not_by_kubernetes_own_taints():
+    cordoned = node(
+        cordoned=True, taints=({"key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"},)
+    )
+    down = node(
+        "kind-worker2", ready=False, taints=({"key": "node.kubernetes.io/not-ready", "effect": "NoSchedule"},)
+    )
+    report = run_sweep(cluster(pods=[stuck()], nodes=[cordoned, down]), NS, NOW)
+    placed = [f.line() for f in report.findings if f.signal == "nodes_cordoned"]
+    assert placed == [
+        "geo: no node can take its pods now: node kind-worker: cordoned; node kind-worker2: NotReady"
+    ]
+
+
+TOLERATES_FAULT = {"tolerations": [{"key": "sre-fault", "operator": "Equal", "value": "blocked"}]}
+
+
+@pytest.mark.parametrize(
+    ("spec", "nodes"),
+    [
+        (None, [TAINTED, node("kind-worker2")]),  # kind-worker2 is free of taints and labels
+        (TOLERATES_FAULT, [TAINTED]),  # the pods tolerate the only node's taint
+    ],
+)
+def test_when_some_node_passes_every_check_the_schedulers_own_message_speaks_alone(spec, nodes):
+    # The pods wait for room on a node that would take them, which only the scheduler can see.
+    full = stuck(spec=spec, message="0/2 nodes are available: 1 Insufficient memory")
+    report = run_sweep(cluster(pods=[full], nodes=nodes), NS, NOW)
+    assert [f.signal for f in report.findings] == ["Unschedulable"]
+
+
+@pytest.mark.parametrize(
+    ("toleration", "tolerated"),
+    [
+        ({"key": "sre-fault", "operator": "Equal", "value": "blocked", "effect": "NoSchedule"}, True),
+        ({"key": "sre-fault", "operator": "Exists"}, True),
+        ({"operator": "Exists"}, True),  # no key: every taint
+        ({"key": "sre-fault", "operator": "Equal", "value": "open", "effect": "NoSchedule"}, False),
+        ({"key": "sre-fault", "operator": "Exists", "effect": "NoExecute"}, False),
+        ({"key": "dummy-key", "operator": "Exists", "effect": "NoSchedule"}, False),
+    ],
+)
+def test_a_toleration_matches_a_taint_by_kubernetes_rules(toleration, tolerated):
+    assert (
+        below.tolerates(toleration, {"key": "sre-fault", "value": "blocked", "effect": "NoSchedule"})
+        is tolerated
+    )
+
+
+# ---------- below the app: network policies ----------
+
+GEO_ONLY = {"matchLabels": {"app": "geo"}}
+
+
+def test_a_policy_that_blocks_all_incoming_traffic_is_put_on_the_workload_it_cuts_off():
+    deny = policy("deny-geo", GEO_ONLY, ingress=[])
+    workloads = [deployment("geo"), deployment("frontend")]
+    report = run_sweep(
+        cluster(pods=[pod("geo"), pod("frontend")], workloads=workloads, policies=[deny]), NS, NOW
+    )
+    assert lines(report) == [
+        "geo: network policy deny-geo blocks all incoming traffic to its pods now (created 4m ago)"
+    ]
+    assert report.kinds["geo"] == "Deployment"
+
+
+def test_a_policy_over_the_whole_namespace_is_a_component_of_its_own():
+    deny = policy("deny-all", {}, egress=[], types=("Egress",))
+    report = run_sweep(cluster(pods=[pod("geo"), pod("frontend")], policies=[deny]), NS, NOW)
+    assert lines(report) == [
+        "deny-all: network policy that blocks all outgoing traffic from the pods it selects now, DNS "
+        "included; it selects every pod in the namespace (created 4m ago)"
+    ]
+    assert report.kinds["deny-all"] == "NetworkPolicy"
+
+
+def test_a_policy_over_more_than_three_workloads_is_a_component_of_its_own():
+    not_frontend = {"matchExpressions": [{"key": "app", "operator": "NotIn", "values": ["frontend"]}]}
+    deny = policy("backend-deny", not_frontend, ingress=[])
+    pods = [pod(name) for name in ("geo", "rate", "user", "profile", "frontend")]
+    report = run_sweep(cluster(pods=pods, policies=[deny]), NS, NOW)
+    assert lines(report) == [
+        "backend-deny: network policy that blocks all incoming traffic to the pods it selects now; it "
+        "selects the pods of 4 workloads (geo, rate, user, profile) (created 4m ago)"
+    ]
+
+
+def test_a_policy_that_lets_in_only_callers_no_pod_has_names_the_nearest_label():
+    misspelt = policy(
+        "allow-frontend",
+        GEO_ONLY,
+        ingress=[{"from": [{"podSelector": {"matchLabels": {"app": "frontned"}}}]}],
+    )
+    report = run_sweep(cluster(pods=[pod("geo"), pod("frontend")], policies=[misspelt]), NS, NOW)
+    assert lines(report) == [
+        "geo: network policy allow-frontend lets in only traffic from pods with app=frontned, which no pod "
+        "has now (closest: app=frontend) (created 4m ago)"
+    ]
+
+
+def test_a_policy_that_lets_in_only_a_port_the_pods_do_not_serve_on():
+    rule = {
+        "from": [{"podSelector": {"matchLabels": {"app": "frontend"}}}],
+        "ports": [{"protocol": "TCP", "port": 9999}],
+    }
+    report = run_sweep(
+        cluster(
+            pods=[pod("geo", ports=(8083,)), pod("frontend")],
+            policies=[policy("allow-9999", GEO_ONLY, ingress=[rule])],
+        ),
+        NS,
+        NOW,
+    )
+    assert lines(report) == [
+        "geo: network policy allow-9999 lets in only port 9999, but its pods serve on port 8083 now "
+        "(created 4m ago)"
+    ]
+
+
+def test_a_policy_that_lets_pods_out_only_to_one_port_blocks_dns():
+    only_mongo = policy(
+        "only-mongo", GEO_ONLY, egress=[{"ports": [{"protocol": "TCP", "port": 27017}]}], types=("Egress",)
+    )
+    report = run_sweep(cluster(pods=[pod("geo")], policies=[only_mongo]), NS, NOW)
+    assert lines(report) == [
+        "geo: network policy only-mongo lets its pods send traffic only to port 27017 now, so DNS (port 53) "
+        "is blocked (created 4m ago)"
+    ]
+
+
+def test_a_policy_that_lets_callers_in_or_applies_to_no_app_pod_is_not_judged():
+    # A port range that holds the pods' port 8080 lets callers in.
+    callers = {
+        "from": [{"podSelector": {"matchLabels": {"app": "frontend"}}}],
+        "ports": [{"port": 8000, "endPort": 8100}],
+    }
+    allow = policy(
+        "allow-frontend",
+        GEO_ONLY,
+        ingress=[callers],
+        egress=[{"ports": [{"protocol": "UDP", "port": 53}]}],
+        types=("Ingress", "Egress"),
+    )
+    # Pods of another namespace: this read can't see them, so it can't say they don't exist.
+    prometheus = {
+        "namespaceSelector": {"matchLabels": {"name": "monitoring"}},
+        "podSelector": {"matchLabels": {"app": "prometheus"}},
+    }
+    monitoring = policy("from-monitoring", GEO_ONLY, ingress=[{"from": [prometheus]}])
+    elsewhere = policy("deny-search", {"matchLabels": {"app": "search"}}, ingress=[])
+    report = run_sweep(
+        cluster(pods=[pod("geo"), pod("frontend")], policies=[allow, monitoring, elsewhere]), NS, NOW
+    )
+    assert report.findings == []
+
+
+# ---------- below the app: storage ----------
+
+
+def waiting_for(claim_name: str, **kwargs) -> dict:
+    """A pod of geo that mounts `claim_name` and isn't running."""
+    return pod("geo", ready=False, phase="Pending", spec=mounts(claim_name), **kwargs)
+
+
+def test_a_volume_claim_that_does_not_exist_is_put_on_the_workload_that_mounts_it():
+    report = run_sweep(cluster(pods=[waiting_for("geo-data")], volumes=[storage_class()]), NS, NOW)
+    assert lines(report)[0] == "geo: its pods mount volume claim geo-data, which does not exist"
+    # If the claims couldn't be read, nothing proves it is missing.
+    unread = cluster(pods=[waiting_for("geo-data")], more={READS["claims"].format(ns=NS): "forbidden"})
+    assert not [f for f in run_sweep(unread, NS, NOW).findings if f.signal == "claim_missing"]
+
+
+@pytest.mark.parametrize(
+    ("storage", "classes", "line"),
+    [
+        (
+            "fast",
+            [storage_class()],
+            "geo: volume claim geo-data is Pending now (storage class fast, 1Gi, ReadWriteOnce): "
+            "storage class fast does not exist",
+        ),
+        (
+            None,
+            [storage_class(default=False)],
+            "geo: volume claim geo-data is Pending now (the default storage class, 1Gi, ReadWriteOnce): the "
+            "cluster has no default storage class",
+        ),
+        (
+            "",
+            [storage_class()],
+            "geo: volume claim geo-data is Pending now (no storage class, 1Gi, ReadWriteOnce): "
+            "it needs a free volume made by hand, and none fits",
+        ),
+    ],
+)
+def test_a_pending_claim_says_why_when_the_reads_show_it(storage, classes, line):
+    pending = claim("geo-data", phase="Pending", storage_class=storage)
+    report = run_sweep(cluster(pods=[waiting_for("geo-data")], claims=[pending], volumes=classes), NS, NOW)
+    assert lines(report)[0] == line
+
+
+def test_a_pending_claim_without_the_storage_read_says_only_what_is_known():
+    pending = claim("geo-data", phase="Pending", storage_class="fast")
+    reads = cluster(
+        pods=[waiting_for("geo-data")], claims=[pending], more={READS["volumes"].format(ns=NS): "forbidden"}
+    )
+    assert lines(run_sweep(reads, NS, NOW))[0] == (
+        "geo: volume claim geo-data is Pending now (storage class fast, 1Gi, ReadWriteOnce)"
+    )
+
+
+def test_a_claim_that_waits_for_its_pod_to_be_placed_is_not_blamed():
+    # The class binds a volume only once the pod has a node; the pod's node selector is the real problem.
+    pod_ = stuck(spec={**mounts("geo-data"), "nodeSelector": {"disktype": "ssd"}})
+    report = run_sweep(
+        cluster(
+            pods=[pod_],
+            claims=[claim("geo-data", phase="Pending")],
+            volumes=[storage_class()],
+            nodes=[node()],
+        ),
+        NS,
+        NOW,
+    )
+    signals = [f.signal for f in report.findings]
+    assert "claim_pending" not in signals and "node_selector_mismatch" in signals
+
+
+def test_a_lost_claim_names_its_volume():
+    lost = claim("geo-data", phase="Lost", volume="pv-geo")
+    report = run_sweep(
+        cluster(pods=[waiting_for("geo-data")], claims=[lost], volumes=[storage_class()]), NS, NOW
+    )
+    assert lines(report)[0] == "geo: volume claim geo-data is Lost now: its volume pv-geo is gone"
+
+
+@pytest.mark.parametrize(
+    ("nodes", "where"),
+    [
+        ([node()], "nodes with kubernetes.io/hostname In [kind-worker9], and no node has that now"),
+        ([node(), node("kind-worker9", ready=False)], "node kind-worker9 (NotReady) now"),
+    ],
+)
+def test_a_volume_that_only_a_missing_or_unready_node_can_use(nodes, where):
+    affinity = "0/1 nodes are available: 1 node(s) had volume node affinity conflict."
+    bound = claim("geo-data", volume="pv-geo")
+    reads = cluster(
+        pods=[stuck(spec=mounts("geo-data"), message=affinity)],
+        claims=[bound],
+        volumes=[volume("pv-geo", hostname="kind-worker9"), storage_class()],
+        nodes=nodes,
+    )
+    conflicts = [f.line() for f in run_sweep(reads, NS, NOW).findings if f.signal == "volume_node_conflict"]
+    assert conflicts == [
+        f"geo: volume claim geo-data is bound to volume pv-geo, which can be used only on {where}"
+    ]
+
+
+def test_a_one_writer_claim_mounted_by_two_workloads_is_named_on_the_one_that_fails():
+    crashing = pod(
+        "mongodb-geo",
+        ready=False,
+        waiting=("CrashLoopBackOff", "back-off"),
+        restarts=4,
+        last=("Error", 100, 30),
+        spec=mounts("geo-data"),
+    )
+    healthy = pod("mongodb-geo-copy", spec=mounts("geo-data"))
+    report = run_sweep(
+        cluster(pods=[crashing, healthy], claims=[claim("geo-data")], volumes=[storage_class()]), NS, NOW
+    )
+    shared = [f.line() for f in report.findings if f.signal == "claim_shared"]
+    assert shared == [
+        "mongodb-geo: volume claim geo-data (ReadWriteOnce) is also mounted by the pods of mongodb-geo-copy"
+    ]
+
+
+def test_a_volume_claims_warning_goes_to_the_workload_that_mounts_it():
+    failed = event(
+        "PersistentVolumeClaim", "geo-data", "ProvisioningFailed", 'storageclass "fast" not found', 30
+    )
+    pending = claim("geo-data", phase="Pending", storage_class="fast")
+    reads = cluster(
+        pods=[waiting_for("geo-data")], claims=[pending], volumes=[storage_class()], events=[failed]
+    )
+    assert 'geo: ProvisioningFailed warning x1, last seen 30s ago: storageclass "fast" not found' in lines(
+        run_sweep(reads, NS, NOW)
+    )
 
 
 # ---------- in diagnose(): ARGUS_M2_SWEEP ----------
@@ -440,6 +966,22 @@ def test_the_trajectory_records_what_the_sweep_read_and_found(monkeypatch, tmp_p
     assert [line["event"] for line in lines_][:2] == ["start", "sweep"]
     assert lines_[0]["config"]["sweep"] is True
     swept = lines_[1]
-    assert [r["ok"] for r in swept["reads"]] == [True] * 4
+    assert [r["ok"] for r in swept["reads"]] == [True] * 8
     assert [line.split(":")[0] for line in swept["now"]] == ["geo"]
     assert swept["past"] == ["user: a pod was replaced 30s ago and is still starting"]
+
+
+def test_with_the_judge_answer_on_the_taint_and_the_tolerations_reach_the_judge():
+    # SREGym's taint fault, as the sweep sees it: geo's pods wait because no node takes them.
+    reads = cluster(
+        pods=[stuck(spec=TOLERATES_DUMMY)],
+        workloads=[deployment("geo", available=0)],
+        nodes=[CONTROL_PLANE, TAINTED],
+    )
+    config = DiagnosisConfig(namespace=NS, sweep=True, judge_answer=True)
+    top = diagnose(SemanticContext(), config=config, reads=reads).hypotheses[0]
+    assert "Deployment geo in namespace hotel: " in top.root_cause
+    assert (
+        "geo: no node can take its pods now: node kind-worker: taint sre-fault=blocked:NoSchedule "
+        "not tolerated; its pods tolerate only dummy-key:NoSchedule"
+    ) in top.evidence[:5]  # what the SREGym agent sends the judge after the root cause
