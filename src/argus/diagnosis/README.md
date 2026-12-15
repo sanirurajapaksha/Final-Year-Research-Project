@@ -92,6 +92,22 @@ With `ARGUS_M2_SWEEP_LOGS=on` as well, the sweep reads the errors in each worklo
 
 On SREGym the log reads go through its API proxy too, which treats only `--follow` streams specially. Whether the agent's account may read pod logs on our cluster is not yet checked live; a refused read is noted and skipped.
 
+### Repairs
+
+The sweep also builds the write that undoes what it saw (`loop/repairs.py`), from the cluster's own values: the exact taint, the replica count the deployment was set up with, the pod bound to a node that is gone. When the top hypothesis is about a component with such a repair, the FIX step uses it before any rule or LLM template, so the same problem always gives the same command. It still goes through M2's usual gates: proposed only when the diagnosis is confirmed (or TENTATIVE with `ARGUS_M2_TENTATIVE_FIXES`), never again once M3 has blocked it.
+
+| What the sweep saw | Repair | M3 can check it? |
+|---|---|---|
+| A Deployment scaled to 0 | `kubectl scale deployment X --replicas=N`: N as last applied (`kubectl.kubernetes.io/last-applied-configuration`), else 1 | yes (scale) |
+| A pod bound to a node that does not exist | `kubectl delete pod P`: its workload makes a new one. If the pod template itself names the node, a patch that drops `nodeName` instead | yes (delete pod; patch) |
+| No node takes the pods: a taint they don't tolerate | a patch of the pod template that adds a toleration for exactly that taint and keeps the template's own | yes (patch deployment) |
+| No node takes the pods: a nodeSelector label no node has | a patch that drops those nodeSelector keys | yes (patch deployment) |
+| No node takes the pods: every node is cordoned | `kubectl uncordon NODE` | no: handed to a person |
+| A network policy cuts the app's pods off | `kubectl delete networkpolicy P` | no: handed to a person |
+| Any of the above on a StatefulSet | `kubectl scale statefulset` / `kubectl patch statefulset` | no: handed to a person |
+
+A node that is not ready, a node affinity no node meets, pods too big for any node, and storage get no command: each needs a person's choice. A taint or label goes into a command only when it is made of the characters Kubernetes allows in one, so it can't break the command's quotes. M3 reads a `kubectl patch deployment` with its LLM formulation step; whether it classes a tolerations or nodeSelector patch as a pod-template change (checked like a rolling restart) is not yet checked against M3 itself. The repairs are in the trajectory's `sweep` event.
+
 ## Answer
 
 With `ARGUS_M2_JUDGE_ANSWER=on`, M2 words its top hypothesis the way SREGym's judge checks a diagnosis. The judge answers nine yes/no questions (`rca_checklists.yaml`) on three things, and a run passes at 0.70: where the fault started, what the mechanism is with its concrete values, and whether the answer blames only that component. The SREGym agent sends the judge the top hypothesis's `root_cause` and its first five evidence lines, so (`loop/answer.py`):

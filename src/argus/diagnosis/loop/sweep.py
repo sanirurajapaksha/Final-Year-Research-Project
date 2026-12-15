@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from argus.contracts import AnomalySignal, SemanticContext, ServiceNode
+from argus.diagnosis.core.models import Repair
 from argus.diagnosis.loop.context_adapter import signal_lines
 from argus.diagnosis.ports.base import ReadExecutor, guarded_run
 
@@ -91,6 +92,7 @@ class Finding:
     text: str
     now: bool  # wrong now; False: only in the past (healthy now, or a warning seen long ago), or harmless
     rank: int = 5  # lower is worse; orders the lines
+    about: str = ""  # the object it is about when that isn't the component, e.g. a network policy's name
 
     def line(self) -> str:
         return f"{self.component}: {self.text}"
@@ -110,6 +112,8 @@ class SweepReport:
     changes: list[dict] = field(default_factory=list)  # workloads changed since they were created
     # component -> Deployment, StatefulSet or DaemonSet, or Node or NetworkPolicy for one with its own line
     kinds: dict[str, str] = field(default_factory=dict)
+    # component -> the write that undoes its worst problem now, when one is known (loop/repairs.py)
+    repairs: dict[str, Repair] = field(default_factory=dict)
 
     def now(self) -> list[Finding]:
         return [f for f in self.findings if f.now]
@@ -163,6 +167,7 @@ class SweepReport:
             "now": [f.line() for f in self.findings if f.now],
             "past": [f.line() for f in self.findings if not f.now],
             "changes": self.changes,
+            "repairs": {c: r.model_dump() for c, r in self.repairs.items()},
         }
 
 
@@ -179,6 +184,7 @@ def run_sweep(
     # Here, not at the top: below.py and logs.py build on this module.
     from argus.diagnosis.loop import below
     from argus.diagnosis.loop.logs import log_findings
+    from argus.diagnosis.loop.repairs import repairs_for
 
     report = SweepReport(namespace=namespace, at=now or now_utc())
     items = {
@@ -214,6 +220,7 @@ def run_sweep(
     found += _event_findings(items["events"], pods, known, unhealthy, report.at, claim_owner)
     if logs:  # ARGUS_M2_SWEEP_LOGS: the errors in each workload's own logs
         found += log_findings(reads, namespace, pods, found, report, _ip_names(services, pods))
+    report.repairs = repairs_for(found, pods, nodes, workloads, namespace)
     report.findings = _capped(found)
     report.names = _unique([*(w.name for w in workloads), *(p.owner for p in pods), *_names(services)])
     node_names = {n.name for n in nodes}
@@ -483,6 +490,8 @@ class _Workload:
     template_labels: dict[str, str]
     revision: int
     rolled_out_s: float | None
+    template: dict = field(default_factory=dict)  # the spec of the pods it makes
+    applied_replicas: int | None = None  # spec.replicas as last applied (kubectl apply), if recorded
 
 
 def _workload(item: dict, now: datetime) -> _Workload:
@@ -506,7 +515,20 @@ def _workload(item: dict, now: datetime) -> _Workload:
         template_labels=((spec.get("template") or {}).get("metadata") or {}).get("labels") or {},
         revision=int(revision) if str(revision).isdigit() else 1,
         rolled_out_s=_age(progressing.get("lastUpdateTime"), now),
+        template=(spec.get("template") or {}).get("spec") or {},
+        applied_replicas=_applied_replicas(meta),
     )
+
+
+def _applied_replicas(meta: dict) -> int | None:
+    """spec.replicas in the kubectl.kubernetes.io/last-applied-configuration annotation: the count it was
+    set up with, which a scale to 0 doesn't change. None when it isn't recorded."""
+    raw = (meta.get("annotations") or {}).get("kubectl.kubernetes.io/last-applied-configuration")
+    try:
+        replicas = (json.loads(raw).get("spec") or {}).get("replicas") if raw else None
+    except (ValueError, AttributeError):
+        return None
+    return replicas if isinstance(replicas, int) and not isinstance(replicas, bool) else None
 
 
 def _workload_findings(workloads: list[_Workload], pods: list[_Pod], report: SweepReport) -> list[Finding]:

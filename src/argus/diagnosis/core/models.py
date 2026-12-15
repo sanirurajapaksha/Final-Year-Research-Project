@@ -26,6 +26,14 @@ class Candidate(BaseModel):
     hops: int | None = None
 
 
+class Repair(BaseModel):
+    """A write that undoes what M2's sweep saw, built from the cluster's own values (loop/repairs.py)."""
+
+    command: str
+    checked: bool  # M3 has a rule for this shape of command; False: it is handed to a person
+    why: str
+
+
 class DiagContext(BaseModel):
     """What M2 diagnoses from, adapted out of M1's SemanticContext."""
 
@@ -37,6 +45,8 @@ class DiagContext(BaseModel):
     notes: str = ""  # M1's notes, e.g. why the context is empty
     # component -> Deployment, StatefulSet or DaemonSet (or Node, NetworkPolicy), when M2's sweep ran
     kinds: dict[str, str] = {}
+    # component -> the write that undoes what the sweep saw on it, when the sweep knows one
+    repairs: dict[str, Repair] = {}
 
 
 class HypothesisSpec(BaseModel):

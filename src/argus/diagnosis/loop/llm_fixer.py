@@ -29,7 +29,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from argus.contracts import ProposedAction, SafetyVerdict
-from argus.diagnosis.core.models import DiagContext, Evidence, HypothesisSpec
+from argus.diagnosis.core.models import DiagContext, Evidence, HypothesisSpec, Repair
 from argus.diagnosis.loop.context_adapter import NAMED_SERVICE, NOT_A_SERVICE
 from argus.diagnosis.loop.fixes import (
     patch_env_command,
@@ -121,6 +121,9 @@ class FixProposer:
         return outcome
 
     def _propose(self, top, ctx, evidence, blocked) -> FixOutcome:
+        repair = ctx.repairs.get(top.component)
+        if repair is not None:  # the sweep's fix, built from the cluster's own values, comes first
+            return self._swept(top, ctx, repair, blocked)
         if top.layer in HUMAN_LAYERS:
             return FixOutcome(None, "none", HUMAN_NOTE)
         if top.layer == "storage":
@@ -134,6 +137,23 @@ class FixProposer:
             if outcome is not None:
                 return outcome
         return self._rules(top, ctx, blocked)
+
+    def _swept(self, top: HypothesisSpec, ctx: DiagContext, repair: Repair, blocked) -> FixOutcome:
+        """The write the sweep built for the top component: proposed when M3 can check its shape and hasn't
+        blocked it; else handed to a person with the reason."""
+        action = ProposedAction(
+            command=repair.command,
+            is_write=True,
+            target_namespace=ctx.namespace,
+            rationale=f"{repair.why} ({top.label()})",
+        )
+        if not repair.checked:
+            note = f"M3 has no rule for `{repair.command}` yet, so M2 hands this fix to a person."
+            return FixOutcome(None, "none", note, for_human=action)
+        verdict = blocked.get(repair.command)
+        if verdict is not None:
+            return FixOutcome(None, "none", blocked_note(verdict))
+        return FixOutcome(action, "rules")
 
     def _scale_up(self, top, ctx, blocked) -> FixOutcome | None:
         """M3 blocked the restart because too few pods would stay up: add replicas first, if M3 allows."""

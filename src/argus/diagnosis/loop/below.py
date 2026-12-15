@@ -350,11 +350,12 @@ def policy_findings(
             scope += "" if everyone else f" ({_some(selected)})"
             for signal, text in problems:
                 text = f"network policy that {text}; it selects {scope}{created}"
-                found.append(Finding(pol.name, signal, text, True, 4))
+                found.append(Finding(pol.name, signal, text, True, 4, about=pol.name))
             continue
         for workload in selected:
             for signal, text in problems:
-                found.append(Finding(workload, signal, f"network policy {pol.name} {text}{created}", True, 4))
+                text_ = f"network policy {pol.name} {text}{created}"
+                found.append(Finding(workload, signal, text_, True, 4, about=pol.name))
     return found
 
 

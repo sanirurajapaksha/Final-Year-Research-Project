@@ -8,6 +8,7 @@ import pytest
 
 from argus.contracts import AnomalySignal, SemanticContext, ServiceNode
 from argus.diagnosis.core.config import SWEEP_LOGS_SWITCH, SWEEP_SWITCH, DiagnosisConfig
+from argus.diagnosis.core.models import Repair
 from argus.diagnosis.core.readonly import is_read_only
 from argus.diagnosis.loop import below, sweep
 from argus.diagnosis.loop.context_adapter import adapt
@@ -31,11 +32,28 @@ def stamp(seconds_ago: float) -> str:
     return (NOW - timedelta(seconds=seconds_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def deployment(name: str, replicas: int = 1, available: int | None = None, revision: int = 1) -> dict:
+def deployment(
+    name: str,
+    replicas: int = 1,
+    available: int | None = None,
+    revision: int = 1,
+    *,
+    kind: str = "Deployment",
+    template: dict | None = None,
+    applied: int | None = None,
+) -> dict:
+    """template: its pods' spec; applied: spec.replicas as `kubectl apply` last recorded it."""
+    annotations = {"deployment.kubernetes.io/revision": str(revision)}
+    if applied is not None:
+        last = {"kind": kind, "metadata": {"name": name}, "spec": {"replicas": applied}}
+        annotations["kubectl.kubernetes.io/last-applied-configuration"] = json.dumps(last)
     return {
-        "kind": "Deployment",
-        "metadata": {"name": name, "annotations": {"deployment.kubernetes.io/revision": str(revision)}},
-        "spec": {"replicas": replicas, "template": {"metadata": {"labels": {"app": name}}}},
+        "kind": kind,
+        "metadata": {"name": name, "annotations": annotations},
+        "spec": {
+            "replicas": replicas,
+            "template": {"metadata": {"labels": {"app": name}}, "spec": template or {}},
+        },
         "status": {"availableReplicas": replicas if available is None else available},
     }
 
@@ -972,6 +990,7 @@ def test_the_trajectory_records_what_the_sweep_read_and_found(monkeypatch, tmp_p
     assert [r["ok"] for r in swept["reads"]] == [True] * 8
     assert [line.split(":")[0] for line in swept["now"]] == ["geo"]
     assert swept["past"] == ["user: a pod was replaced 30s ago and is still starting"]
+    assert swept["repairs"] == {}  # a crash from too little memory: no write the sweep can build
 
 
 def test_with_the_judge_answer_on_the_taint_and_the_tolerations_reach_the_judge():
@@ -1209,3 +1228,232 @@ def test_with_logs_on_m2_finds_a_fault_only_the_logs_show_and_the_judge_reads_th
     assert "Deployment geo in namespace hotel: " in top.root_cause
     assert "not authorized on geo-db" in top.root_cause  # the template quotes the cluster's line
     assert top.evidence[0].startswith("geo: error in its logs now: ")  # the first line the judge reads
+
+
+# ---------- repairs: the write that undoes what the sweep saw ----------
+
+OWN_TOLERATION = {"key": "dummy-key", "operator": "Exists", "effect": "NoSchedule"}
+
+
+def repairs(**objects) -> dict[str, Repair]:
+    return run_sweep(cluster(**objects), NS, NOW).repairs
+
+
+def geo_patch(pod_spec: str) -> str:
+    """The command that patches geo's pod template with this JSON (its pods' spec only)."""
+    return "kubectl patch deployment geo -n hotel -p '" + '{"spec":{"template":{"spec":' + pod_spec + "}}}'"
+
+
+def test_an_untolerated_taint_is_repaired_by_tolerating_exactly_that_taint_and_keeping_the_others():
+    found = repairs(
+        pods=[stuck(spec=TOLERATES_DUMMY)],
+        workloads=[deployment("geo", available=0, template={"tolerations": [OWN_TOLERATION]})],
+        nodes=[CONTROL_PLANE, TAINTED],
+    )
+    tolerations = (
+        '[{"key":"dummy-key","operator":"Exists","effect":"NoSchedule"},'
+        '{"key":"sre-fault","operator":"Equal","value":"blocked","effect":"NoSchedule"}]'
+    )
+    assert found == {
+        "geo": Repair(
+            command=geo_patch('{"tolerations":' + tolerations + "}"),
+            checked=True,
+            why="let geo's pods tolerate sre-fault=blocked:NoSchedule",
+        )
+    }
+
+
+def test_a_taint_with_no_value_is_tolerated_with_exists():
+    bare = node(taints=({"key": "maintenance", "effect": "NoExecute"},))
+    found = repairs(pods=[stuck()], workloads=[deployment("geo", available=0)], nodes=[bare])
+    assert (
+        '"tolerations":[{"key":"maintenance","operator":"Exists","effect":"NoExecute"}]'
+        in found["geo"].command
+    )
+
+
+def test_a_taint_that_is_not_plain_text_gets_no_command():
+    odd = node(taints=({"key": "sre-fault", "value": "x' -n kube-system", "effect": "NoSchedule"},))
+    assert repairs(pods=[stuck()], workloads=[deployment("geo", available=0)], nodes=[odd]) == {}
+
+
+def test_a_node_selector_label_no_node_has_is_dropped_from_the_pod_template():
+    wants = {"nodeSelector": {"disktype": "ssd"}}
+    found = repairs(
+        pods=[stuck(spec=wants)], workloads=[deployment("geo", available=0, template=wants)], nodes=[node()]
+    )
+    assert found["geo"] == Repair(
+        command=geo_patch('{"nodeSelector":{"disktype":null}}'),
+        checked=True,
+        why="drop nodeSelector disktype=ssd, which no node has, from geo's pods",
+    )
+
+
+def test_when_every_node_is_cordoned_a_person_is_handed_the_uncordon():
+    found = repairs(pods=[stuck()], workloads=[deployment("geo", available=0)], nodes=[node(cordoned=True)])
+    assert found["geo"] == Repair(
+        command="kubectl uncordon kind-worker",
+        checked=False,
+        why="uncordon node kind-worker so it takes geo's pods again",
+    )
+
+
+def test_a_node_that_is_not_ready_or_too_small_gets_no_command():
+    down = node(ready=False, why=KUBELET_DOWN)
+    assert repairs(pods=[stuck()], workloads=[deployment("geo", available=0)], nodes=[down]) == {}
+    big = stuck(spec={"containers": TOO_BIG})
+    assert repairs(pods=[big], workloads=[deployment("geo", available=0)], nodes=[node()]) == {}
+
+
+@pytest.mark.parametrize(
+    "applied, replicas, known",
+    [(3, 3, "as it was last applied"), (None, 1, "its count before is not recorded")],
+)
+def test_a_deployment_scaled_to_zero_is_scaled_back(applied, replicas, known):
+    found = repairs(workloads=[deployment("geo", replicas=0, applied=applied)])
+    plural = "s" if replicas != 1 else ""
+    assert found["geo"] == Repair(
+        command=f"kubectl scale deployment geo --replicas={replicas} -n hotel",
+        checked=True,
+        why=f"scale geo from 0 back to {replicas} replica{plural} ({known})",
+    )
+
+
+def test_a_statefulset_scaled_to_zero_goes_to_a_person():
+    found = repairs(workloads=[deployment("mongodb-geo", replicas=0, kind="StatefulSet", applied=1)])
+    assert (found["mongodb-geo"].command, found["mongodb-geo"].checked) == (
+        "kubectl scale statefulset mongodb-geo --replicas=1 -n hotel",
+        False,
+    )
+
+
+def test_a_pod_bound_to_a_missing_node_is_deleted_so_its_workload_makes_a_new_one():
+    lost = pod("geo", ready=False, phase="Pending", spec={"nodeName": "kind-worker9"})
+    found = repairs(pods=[lost], workloads=[deployment("geo", available=0)], nodes=[node()])
+    assert found["geo"] == Repair(
+        command="kubectl delete pod geo-5c8f9d-x1 -n hotel",
+        checked=True,
+        why="delete pod geo-5c8f9d-x1, bound to node kind-worker9 that does not exist; geo makes a new one",
+    )
+    # When the template itself names the node, a new pod would be bound there too: patch the template.
+    pinned = deployment("geo", available=0, template={"nodeName": "kind-worker9"})
+    found = repairs(pods=[lost], workloads=[pinned], nodes=[node()])
+    assert found["geo"].command == geo_patch('{"nodeName":null}')
+    # A pod no workload owns would not come back: nothing is deleted.
+    assert repairs(pods=[lost], nodes=[node()]) == {}
+
+
+def test_a_blocking_network_policy_goes_to_a_person_as_a_delete():
+    deny = policy("deny-geo", GEO_ONLY, ingress=[])
+    found = repairs(pods=[pod("geo"), pod("frontend")], workloads=[deployment("geo")], policies=[deny])
+    assert found["geo"] == Repair(
+        command="kubectl delete networkpolicy deny-geo -n hotel",
+        checked=False,
+        why="delete network policy deny-geo, which cuts geo off",
+    )
+    whole = policy("deny-all", {}, egress=[], types=("Egress",))
+    found = repairs(pods=[pod("geo"), pod("frontend")], policies=[whole])
+    assert found["deny-all"].command == "kubectl delete networkpolicy deny-all -n hotel"
+
+
+def test_a_workloads_worst_problem_with_a_repair_gives_it():
+    # geo is crash-looping (no write fixes that) and a policy cuts it off: the policy's delete is its repair.
+    crashing = pod(
+        "geo", ready=False, waiting=("CrashLoopBackOff", "back-off"), last=("Error", 2, 40), restarts=5
+    )
+    deny = policy("deny-geo", GEO_ONLY, ingress=[])
+    found = repairs(pods=[crashing], workloads=[deployment("geo", available=0)], policies=[deny])
+    assert found["geo"].command == "kubectl delete networkpolicy deny-geo -n hotel"
+
+
+def test_every_repair_is_one_plain_kubectl_write():
+    lost = pod("cart", ready=False, phase="Pending", spec={"nodeName": "kind-worker9"})
+    found = repairs(
+        pods=[stuck(spec=TOLERATES_DUMMY), lost],
+        workloads=[
+            deployment("geo", available=0),
+            deployment("cart", available=0),
+            deployment("user", replicas=0),
+        ],
+        nodes=[TAINTED],
+    )
+    assert set(found) == {"geo", "cart", "user"}
+    for repair in found.values():
+        assert repair.command.startswith("kubectl ") and " -n hotel" in repair.command
+        assert not is_read_only(repair.command)
+        shell = repair.command.split(" -p ")[0]  # a patch's JSON is one quoted argument
+        assert not any(c in shell for c in ";|&$`<>'\"\n")
+
+
+def test_with_tentative_fixes_on_the_taint_repair_goes_to_m3():
+    reads = cluster(
+        pods=[stuck(spec=TOLERATES_DUMMY)],
+        workloads=[deployment("geo", available=0)],
+        nodes=[CONTROL_PLANE, TAINTED],
+    )
+    config = DiagnosisConfig(namespace=NS, sweep=True, tentative_fixes=True)
+    writes = [a for a in diagnose(SemanticContext(), config=config, reads=reads).actions if a.is_write]
+    assert [a.command.split(" -p ")[0] for a in writes] == ["kubectl patch deployment geo -n hotel"]
+    assert "sre-fault" in writes[0].command and "let geo's pods tolerate" in writes[0].rationale
+
+
+def test_a_workloads_worst_problem_now_gives_its_repair():
+    # geo is scaled to 0 and a policy cuts it off too: no pods run, so the scale comes first.
+    deny = policy("deny-geo", GEO_ONLY, ingress=[])
+    found = repairs(workloads=[deployment("geo", replicas=0, applied=2)], policies=[deny])
+    assert found["geo"].command == "kubectl scale deployment geo --replicas=2 -n hotel"
+
+
+def test_a_daemonsets_pod_on_a_missing_node_gets_no_delete():
+    lost = pod("agent", ready=False, phase="Pending", spec={"nodeName": "kind-worker9"})
+    assert repairs(pods=[lost], workloads=[deployment("agent", kind="DaemonSet")], nodes=[node()]) == {}
+
+
+def test_the_pod_deleted_is_the_one_bound_to_the_missing_node():
+    lost = pod("geo", "x2", ready=False, phase="Pending", spec={"nodeName": "kind-worker9"})
+    found = repairs(pods=[pod("geo", "x1"), lost], workloads=[deployment("geo", replicas=2)], nodes=[node()])
+    assert found["geo"].command == "kubectl delete pod geo-5c8f9d-x2 -n hotel"
+
+
+def test_a_taint_on_a_node_that_is_also_cordoned_is_not_tolerated():
+    sre = {"key": "sre-fault", "value": "blocked", "effect": "NoSchedule"}
+    both = node(taints=(sre,), cordoned=True)
+    assert repairs(pods=[stuck()], workloads=[deployment("geo", available=0)], nodes=[both]) == {}
+
+
+def test_the_first_node_by_name_whose_only_obstacle_is_a_taint_is_the_one_tolerated():
+    a = node("kind-worker", taints=({"key": "team", "value": "a", "effect": "NoSchedule"},))
+    b = node("kind-worker2", taints=({"key": "team", "value": "b", "effect": "NoSchedule"},))
+    c = node("kind-worker3", taints=({"key": "team", "value": "c", "effect": "NoSchedule"},))
+    found = repairs(pods=[stuck()], workloads=[deployment("geo", available=0)], nodes=[c, a, b])
+    assert found["geo"].why == "let geo's pods tolerate team=a:NoSchedule"
+
+
+def test_only_the_selector_labels_the_node_lacks_are_dropped():
+    wants = {"nodeSelector": {"disktype": "ssd", "kubernetes.io/hostname": "kind-worker"}}
+    found = repairs(
+        pods=[stuck(spec=wants)], workloads=[deployment("geo", available=0, template=wants)], nodes=[node()]
+    )
+    assert found["geo"].command == geo_patch('{"nodeSelector":{"disktype":null}}')
+
+
+def test_a_statefulsets_template_patch_goes_to_a_person():
+    found = repairs(
+        pods=[stuck("mongodb-geo")],
+        workloads=[deployment("mongodb-geo", available=0, kind="StatefulSet")],
+        nodes=[TAINTED],
+    )
+    assert found["mongodb-geo"].command.startswith("kubectl patch statefulset mongodb-geo -n hotel -p ")
+    assert found["mongodb-geo"].checked is False
+
+
+def test_the_trajectory_summary_carries_the_repairs():
+    reads = cluster(pods=[stuck()], workloads=[deployment("geo", available=0)], nodes=[node(cordoned=True)])
+    summary = run_sweep(reads, NS, NOW).summary()
+    assert summary["repairs"] == {
+        "geo": {
+            "command": "kubectl uncordon kind-worker",
+            "checked": False,
+            "why": "uncordon node kind-worker so it takes geo's pods again",
+        }
+    }

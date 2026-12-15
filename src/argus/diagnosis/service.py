@@ -107,8 +107,9 @@ def _run(
     if swept is not None:
         context = swept.merge(context)
     ctx = adapt(context, cfg.namespace, scheme="hop" if cfg.graph_priors == "hop" else "almanac")
-    if swept is not None:  # the workloads' kinds, so an answer can name the origin's (loop/answer.py)
-        ctx = ctx.model_copy(update={"kinds": swept.kinds})
+    if swept is not None:  # the workloads' kinds, so an answer can name the origin's (loop/answer.py),
+        # and the writes that undo what the sweep saw (loop/repairs.py)
+        ctx = ctx.model_copy(update={"kinds": swept.kinds, "repairs": swept.repairs})
     fixer = FixProposer(controller.llm, controller.reads, cfg.max_revisions)  # same LLM and cluster
     if cfg.trajectory:  # ARGUS_M2_TRAJECTORY: every step of the loop goes to a file next to the run log
         # `blocked` is how many commands M3 had blocked: 0 is a first diagnosis, more is a re-diagnosis.
