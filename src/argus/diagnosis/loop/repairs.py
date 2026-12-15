@@ -1,8 +1,10 @@
 """REPAIRS step of the sweep: the write that undoes what the sweep saw, built from the cluster's own values.
 
 The sweep knows the exact facts behind a problem: the taint on the node, the replica count a deployment
-was set up with, the pod bound to a node that is gone. So the fix is built by code from those facts, not
-guessed by a rule or an LLM, and the same problem always gives the same byte-exact command.
+was set up with, the pod bound to a node that is gone. So the command is built by code from those facts,
+and the same problem always gives the same byte-exact command. The FIX step offers it to the LLM as the
+template sweep-fix: the LLM decides whether it repairs the diagnosed fault (llm_fixer.py); without an
+LLM it is used directly.
 
 Only shapes M3 has a rule for are marked `checked` (M3 can check them, so they may run):
   - a Deployment scaled to 0: `kubectl scale deployment` back to the count it was last applied with,

@@ -94,7 +94,7 @@ On SREGym the log reads go through its API proxy too, which treats only `--follo
 
 ### Repairs
 
-The sweep also builds the write that undoes what it saw (`loop/repairs.py`), from the cluster's own values: the exact taint, the replica count the deployment was set up with, the pod bound to a node that is gone. When the top hypothesis is about a component with such a repair, the FIX step uses it before any rule or LLM template, so the same problem always gives the same command. It still goes through M2's usual gates: proposed only when the diagnosis is confirmed (or TENTATIVE with `ARGUS_M2_TENTATIVE_FIXES`), never again once M3 has blocked it.
+The sweep also builds the write that undoes what it saw (`loop/repairs.py`), from the cluster's own values: the exact taint, the replica count the deployment was set up with, the pod bound to a node that is gone. When the top hypothesis is about a component with such a repair, the FIX step offers it to the LLM as one more template, `sweep-fix`, with its exact command: the LLM chooses it, another template or none, and says why, citing the evidence. Code still builds the command from the cluster's values, so the LLM can't change a value and the same problem always gives the same command. Without an LLM, or when it gives no usable answer, the sweep's repair is used directly. It still goes through M2's usual gates: proposed only when the diagnosis is confirmed (or TENTATIVE with `ARGUS_M2_TENTATIVE_FIXES`), never again once M3 has blocked it.
 
 | What the sweep saw | Repair | M3 can check it? |
 |---|---|---|

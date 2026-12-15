@@ -234,7 +234,7 @@ def render_draft(
 
 # ---------- fix: pick a fix template and fill in its values from the evidence ----------
 
-FIX_VERSION = "fix-v3"
+FIX_VERSION = "fix-v4"
 
 
 def render_fix(
@@ -268,6 +268,8 @@ def render_fix(
             "  give DB_ADDR = orders-db:5432. Use the Service's full NAME, not the short word in the log.",
             "  The address is never the component's own Service: the variable says where it must connect.",
             "- target is the deployment to change, spelled exactly as in the evidence.",
+            "- sweep-fix, when listed, is a fix M2 built from values it read from the cluster: choose it",
+            "  when it repairs the diagnosed fault, and give only target and cited.",
             "- In cited, list the evidence ids (E1, L1, ...) that show each value you used.",
             "- Do not propose anything listed in <rejected>; the reason it was rejected is given.",
             "",
