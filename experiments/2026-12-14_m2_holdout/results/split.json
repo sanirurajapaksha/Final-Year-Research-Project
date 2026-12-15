@@ -1,0 +1,742 @@
+{
+  "sregym_commit": "95b0b8577d2daa66bf97b8709a9f879a287e87a6",
+  "seed": 20261214,
+  "held_out_share_of_families": 0.3333333333333333,
+  "seen": {
+    "wrong_service_selector_social_network": "its problem file was read",
+    "taint_no_toleration_social_network": "its problem file was read",
+    "k8s_target_port-misconfig": "its problem file was read (retired; its Slack Spine port is registered)",
+    "slack_distractor_volume_seq_lock": "Incident Arena task 019, most likely this problem, was read",
+    "service_wrong_pod_selection_hotel_reservation": "the example problem in docs/sregym/run-argus.md"
+  },
+  "counts": {
+    "problems": 214,
+    "families": 123,
+    "held_out_problems": 69,
+    "held_out_families": 41,
+    "dev_problems": 145
+  },
+  "held_out_families": [
+    "ad_service_image_slow_load",
+    "ad_service_manual_gc",
+    "consul_stale_snapshot_restore",
+    "edge_request_filter_cpu_saturation",
+    "env_variable_shadowing",
+    "ephemeral_port_range",
+    "expired_tls",
+    "finalizer_deadlock_controller",
+    "frontend_form_field_limit",
+    "gc_capacity_degradation",
+    "gitlab_notification",
+    "hpa_missing_effective_cpu_request",
+    "incorrect_image",
+    "ingress_misroute",
+    "init_container_dependency_hang",
+    "kubelet_crash",
+    "liveness_probe_too_aggressive",
+    "missing_configmap",
+    "mongodb_snapshot_write_lock",
+    "namespace_memory_limit",
+    "network_policy_block",
+    "node_conntrack_exhaustion",
+    "operator_non_existent_storage",
+    "operator_security_context_fault",
+    "operator_wrong_operator_image",
+    "post_cache_record_format_mismatch",
+    "priority_preemption_cascade",
+    "profile_cache_unresolved_json_references",
+    "psa_restricted_blocks_recreation",
+    "pvc_claim_mismatch",
+    "rbac_misconfiguration",
+    "rolling_update_misconfigured",
+    "saleor_checkout_statement_timeout_canary",
+    "shop_service_failure",
+    "silent_data_corruption",
+    "slack_maintenance_collision",
+    "slack_sends_fail_compliance_window",
+    "timeline_checkpoint_ids_in_feed",
+    "timeline_redis_replica_write_requirement",
+    "trainticket_f17_nested_sql_select_clause_error",
+    "valkey_memory_disruption"
+  ],
+  "held_out": [
+    "astronomy_shop_ad_service_failure",
+    "astronomy_shop_ad_service_image_slow_load",
+    "astronomy_shop_ad_service_manual_gc",
+    "astronomy_shop_cart_service_failure",
+    "astronomy_shop_cart_service_failure_saleor",
+    "astronomy_shop_payment_service_failure",
+    "astronomy_shop_payment_service_failure_saleor",
+    "astronomy_shop_product_catalog_service_failure",
+    "astronomy_shop_product_catalog_service_failure_saleor",
+    "consul_stale_snapshot_restore_hotel_reservation",
+    "edge_request_filter_cpu_saturation",
+    "edge_request_filter_cpu_saturation_frappe",
+    "env_variable_shadowing_astronomy_shop",
+    "env_variable_shadowing_saleor",
+    "ephemeral_port_range_frappe",
+    "ephemeral_port_range_hotel_reservation",
+    "expired_tls_frappe",
+    "expired_tls_hotel_reservation",
+    "finalizer_deadlock_controller_frappe",
+    "finalizer_deadlock_controller_hotel_reservation",
+    "frontend_form_field_limit_social_network",
+    "gc_capacity_degradation",
+    "gitlab_notification_delayed_audit_replicated",
+    "gitlab_notification_intermittent_replicated",
+    "gitlab_notification_unannounced_ambiguity_replicated",
+    "hpa_missing_effective_cpu_request_slack_spine",
+    "image_slow_load_slack_spine",
+    "incorrect_image",
+    "incorrect_image_slack_spine",
+    "ingress_misroute",
+    "ingress_misroute_slack_spine",
+    "init_container_dependency_hang_hotel_reservation",
+    "init_container_dependency_hang_social_network",
+    "kubelet_crash",
+    "liveness_probe_too_aggressive_astronomy_shop",
+    "liveness_probe_too_aggressive_hotel_reservation",
+    "liveness_probe_too_aggressive_social_network",
+    "missing_configmap_hotel_reservation",
+    "mongodb_snapshot_write_lock_social_network",
+    "namespace_memory_limit",
+    "namespace_memory_limit_saleor",
+    "network_policy_block",
+    "network_policy_block_slack_spine",
+    "node_conntrack_exhaustion_frappe",
+    "node_conntrack_exhaustion_hotel_reservation",
+    "operator_non_existent_storage",
+    "operator_security_context_fault",
+    "operator_wrong_operator_image",
+    "post_cache_record_format_mismatch_social_network",
+    "priority_preemption_cascade_hotel_reservation",
+    "priority_preemption_cascade_saleor",
+    "profile_cache_unresolved_json_references_hotel_reservation",
+    "psa_restricted_blocks_recreation_frappe",
+    "psa_restricted_blocks_recreation_hotel_reservation",
+    "pvc_claim_mismatch_saleor",
+    "rbac_misconfiguration_saleor",
+    "rolling_update_misconfigured_frappe",
+    "rolling_update_misconfigured_hotel_reservation",
+    "rolling_update_misconfigured_social_network",
+    "saleor_checkout_statement_timeout_canary",
+    "silent_data_corruption",
+    "silent_data_corruption_frappe",
+    "slack_maintenance_collision",
+    "slack_sends_fail_compliance_window",
+    "timeline_checkpoint_ids_in_feed_social_network",
+    "timeline_redis_replica_write_requirement_social_network",
+    "trainticket_f17_nested_sql_select_clause_error",
+    "valkey_memory_disruption",
+    "valkey_memory_disruption_frappe"
+  ],
+  "dev": [
+    "admission_webhook_outage_saleor",
+    "admission_webhook_tls_mismatch_hotel_reservation",
+    "admission_webhook_tls_mismatch_slack_spine",
+    "assign_to_non_existent_node_saleor",
+    "astronomy_shop_ad_service_high_cpu",
+    "astronomy_shop_failed_readiness_probe",
+    "auth_miss_mongodb",
+    "auth_miss_mongodb_frappe",
+    "calico_route_reflector_label_drift_hotel_reservation",
+    "calico_route_reflector_label_drift_slack_spine",
+    "capacity_decrease_rpc_retry_storm",
+    "capacity_decrease_rpc_retry_storm_slack_spine",
+    "capacity_grace_expiry_hotel_reservation",
+    "cfs_cpu_throttling_hotel_reservation",
+    "cfs_cpu_throttling_slack_spine",
+    "configmap_drift_frappe",
+    "configmap_drift_hotel_reservation",
+    "cronjob_sidecar_blocks_completion_frappe",
+    "cronjob_sidecar_blocks_completion_hotel_reservation",
+    "cumulative_admission_webhook_timeout_hotel_reservation",
+    "cumulative_admission_webhook_timeout_slack_spine",
+    "dev_shm_exhaustion_frappe",
+    "duplicate_pvc_mounts_hotel_reservation",
+    "duplicate_pvc_mounts_slack_spine",
+    "duplicate_pvc_mounts_social_network",
+    "faulty_image_correlated_slack_spine",
+    "feature_flag_latent_bug_hotel_reservation",
+    "feature_flag_latent_bug_slack_spine",
+    "file_descriptor_exhaustion",
+    "file_descriptor_exhaustion_saleor",
+    "frappe_desk_and_queue_outage",
+    "frappe_writes_and_queue_oom",
+    "frontend_endpointslice_wrong_backend_hotel_reservation",
+    "gitea_mysql_regional_failover_large",
+    "gitea_mysql_regional_failover_small",
+    "incorrect_port_assignment_slack_spine",
+    "integer_overflow_primary_key_astronomy_shop",
+    "integer_overflow_primary_key_saleor",
+    "internal_traffic_policy_local_astronomy_shop",
+    "internal_traffic_policy_local_slack_spine",
+    "k8s_target_port-misconfig_slack_spine",
+    "kafka_poison_pill_hol_block",
+    "kafka_poison_pill_hol_block_slack_spine",
+    "kafka_producer_leak",
+    "kafka_queue_problems",
+    "kafka_queue_problems_slack_spine",
+    "kubelet_eviction_threshold_misconfig",
+    "kubelet_eviction_threshold_misconfig_slack_spine",
+    "latent_sector_error",
+    "latent_sector_error_saleor",
+    "load_spike_rpc_retry_storm",
+    "load_spike_rpc_retry_storm_slack_spine",
+    "loadgenerator_flood_homepage",
+    "loadgenerator_flood_homepage_frappe",
+    "misconfig_app_hotel_res",
+    "missing_env_variable_astronomy_shop",
+    "missing_env_variable_slack_spine",
+    "missing_service_hotel_reservation",
+    "missing_stale_cache_fallback_astronomy_shop",
+    "missing_stale_cache_fallback_long_delay_astronomy_shop",
+    "mutating_webhook_resource_limits_slack_spine",
+    "mutating_webhook_resource_limits_social_network",
+    "nightly_rebalance_oom_hotel_reservation",
+    "nightly_rebalance_oom_saleor",
+    "node_clock_drift_hotel_reservation",
+    "operator_invalid_affinity_toleration",
+    "operator_overload_replicas",
+    "operator_wrong_update_strategy_fault",
+    "persistent_volume_affinity_violation",
+    "persistent_volume_affinity_violation_slack_spine",
+    "pod_anti_affinity_deadlock_slack_spine",
+    "pod_cidr_exhaustion_hotel_reservation",
+    "pod_cidr_exhaustion_slack_spine",
+    "postgres_lock_contention_product_catalog",
+    "postgres_lock_contention_saleor",
+    "profile_address_encryption_mismatch_hotel_reservation",
+    "profile_cache_invalid_json_hotel_reservation",
+    "profile_mongodb_eviction_unit_mismatch_hotel_reservation",
+    "rate_service_wrong_consul_address_hotel_reservation",
+    "readiness_probe_misconfiguration_hotel_reservation",
+    "readiness_probe_misconfiguration_slack_spine",
+    "redis_auth_disruption_slack_spine",
+    "resource_request_too_large_slack_spine",
+    "resource_request_too_small",
+    "resource_request_too_small_saleor",
+    "revoke_auth_frappe",
+    "revoke_auth_mongodb-1",
+    "revoke_auth_mongodb-2",
+    "revoke_auth_saleor",
+    "scale_pod_zero_slack_spine",
+    "scale_pod_zero_social_net",
+    "search_rate_retry_collapse_hotel_reservation",
+    "search_rate_retry_collapse_slack_spine",
+    "secret_rotation_stale_env_credentials_astronomy_shop",
+    "secret_rotation_stale_env_credentials_saleor",
+    "service_dns_resolution_failure_astronomy_shop",
+    "service_dns_resolution_failure_slack_spine",
+    "service_dns_resolution_failure_social_network",
+    "service_port_conflict_astronomy_shop",
+    "service_port_conflict_hotel_reservation",
+    "service_port_conflict_social_network",
+    "service_wrong_pod_selection_frappe",
+    "service_wrong_pod_selection_hotel_reservation",
+    "sidecar_port_conflict_astronomy_shop",
+    "sidecar_port_conflict_hotel_reservation",
+    "sidecar_port_conflict_social_network",
+    "slack_distractor_volume_seq_lock",
+    "slack_logins_unread_sends_all_slow",
+    "slack_sends_fail_strict_mode",
+    "slack_seq_lock_leak",
+    "slack_split_sequencer",
+    "stale_coredns_config_astronomy_shop",
+    "stale_coredns_config_social_network",
+    "stale_hostaliases_dns_poisoning_astronomy_shop",
+    "stale_hostaliases_dns_poisoning_slack_spine",
+    "storage_user_unregistered-1",
+    "storage_user_unregistered-2",
+    "storage_user_unregistered_frappe",
+    "storage_user_unregistered_saleor",
+    "stripe_feature_config_single",
+    "taint_no_toleration_slack_spine",
+    "taint_no_toleration_social_network",
+    "timeline_redis_acl_key_restriction_social_network",
+    "timeline_redis_client_limit_too_low_social_network",
+    "timeline_redis_output_buffer_unit_mismatch_social_network",
+    "timeline_redis_snapshot_wrong_directory_social_network",
+    "trainticket_f22_sql_column_name_mismatch_error",
+    "trainticket_f22_sql_column_name_mismatch_error_saleor",
+    "unschedulable_incorrect_port_assignment",
+    "unschedulable_incorrect_port_assignment_frappe",
+    "update_incompatible_correlated",
+    "update_incompatible_correlated_slack_spine",
+    "valkey_auth_disruption",
+    "workload_imbalance",
+    "workload_imbalance_slack_spine",
+    "workspace_gateway_cascade_replicated",
+    "workspace_gateway_cascade_single",
+    "wrong_bin_usage",
+    "wrong_bin_usage_saleor",
+    "wrong_dns_policy_hotel_reservation",
+    "wrong_dns_policy_saleor",
+    "wrong_dns_policy_social_network",
+    "wrong_service_selector_astronomy_shop",
+    "wrong_service_selector_hotel_reservation",
+    "wrong_service_selector_slack_spine"
+  ],
+  "families": {
+    "ad_service_high_cpu": [
+      "astronomy_shop_ad_service_high_cpu"
+    ],
+    "ad_service_image_slow_load": [
+      "astronomy_shop_ad_service_image_slow_load",
+      "image_slow_load_slack_spine"
+    ],
+    "ad_service_manual_gc": [
+      "astronomy_shop_ad_service_manual_gc"
+    ],
+    "admission_webhook_outage": [
+      "admission_webhook_outage_saleor"
+    ],
+    "admission_webhook_tls_mismatch": [
+      "admission_webhook_tls_mismatch_hotel_reservation",
+      "admission_webhook_tls_mismatch_slack_spine"
+    ],
+    "assign_to_non_existent_node": [
+      "assign_to_non_existent_node_saleor"
+    ],
+    "auth_miss_mongodb": [
+      "auth_miss_mongodb",
+      "auth_miss_mongodb_frappe"
+    ],
+    "calico_route_reflector_label_drift": [
+      "calico_route_reflector_label_drift_hotel_reservation",
+      "calico_route_reflector_label_drift_slack_spine"
+    ],
+    "capacity_decrease_rpc_retry_storm": [
+      "capacity_decrease_rpc_retry_storm",
+      "capacity_decrease_rpc_retry_storm_slack_spine"
+    ],
+    "capacity_grace_expiry": [
+      "capacity_grace_expiry_hotel_reservation"
+    ],
+    "cfs_cpu_throttling": [
+      "cfs_cpu_throttling_hotel_reservation",
+      "cfs_cpu_throttling_slack_spine"
+    ],
+    "configmap_drift": [
+      "configmap_drift_frappe",
+      "configmap_drift_hotel_reservation"
+    ],
+    "consul_stale_snapshot_restore": [
+      "consul_stale_snapshot_restore_hotel_reservation"
+    ],
+    "cronjob_sidecar_blocks_completion": [
+      "cronjob_sidecar_blocks_completion_frappe",
+      "cronjob_sidecar_blocks_completion_hotel_reservation"
+    ],
+    "cumulative_admission_webhook_timeout": [
+      "cumulative_admission_webhook_timeout_hotel_reservation",
+      "cumulative_admission_webhook_timeout_slack_spine"
+    ],
+    "dev_shm_exhaustion": [
+      "dev_shm_exhaustion_frappe"
+    ],
+    "duplicate_pvc_mounts": [
+      "duplicate_pvc_mounts_hotel_reservation",
+      "duplicate_pvc_mounts_slack_spine",
+      "duplicate_pvc_mounts_social_network"
+    ],
+    "edge_request_filter_cpu_saturation": [
+      "edge_request_filter_cpu_saturation",
+      "edge_request_filter_cpu_saturation_frappe"
+    ],
+    "env_variable_shadowing": [
+      "env_variable_shadowing_astronomy_shop",
+      "env_variable_shadowing_saleor"
+    ],
+    "ephemeral_port_range": [
+      "ephemeral_port_range_frappe",
+      "ephemeral_port_range_hotel_reservation"
+    ],
+    "expired_tls": [
+      "expired_tls_frappe",
+      "expired_tls_hotel_reservation"
+    ],
+    "faulty_image_correlated": [
+      "faulty_image_correlated_slack_spine"
+    ],
+    "feature_flag_latent_bug": [
+      "feature_flag_latent_bug_hotel_reservation",
+      "feature_flag_latent_bug_slack_spine"
+    ],
+    "file_descriptor_exhaustion": [
+      "file_descriptor_exhaustion",
+      "file_descriptor_exhaustion_saleor"
+    ],
+    "finalizer_deadlock_controller": [
+      "finalizer_deadlock_controller_frappe",
+      "finalizer_deadlock_controller_hotel_reservation"
+    ],
+    "frappe_desk_and_queue_outage": [
+      "frappe_desk_and_queue_outage"
+    ],
+    "frappe_writes_and_queue_oom": [
+      "frappe_writes_and_queue_oom"
+    ],
+    "frontend_endpointslice_wrong_backend": [
+      "frontend_endpointslice_wrong_backend_hotel_reservation"
+    ],
+    "frontend_form_field_limit": [
+      "frontend_form_field_limit_social_network"
+    ],
+    "gc_capacity_degradation": [
+      "gc_capacity_degradation"
+    ],
+    "gitea_mysql_regional_failover": [
+      "gitea_mysql_regional_failover_large",
+      "gitea_mysql_regional_failover_small"
+    ],
+    "gitlab_notification": [
+      "gitlab_notification_delayed_audit_replicated",
+      "gitlab_notification_intermittent_replicated",
+      "gitlab_notification_unannounced_ambiguity_replicated"
+    ],
+    "hpa_missing_effective_cpu_request": [
+      "hpa_missing_effective_cpu_request_slack_spine"
+    ],
+    "incorrect_image": [
+      "incorrect_image",
+      "incorrect_image_slack_spine"
+    ],
+    "incorrect_port_assignment": [
+      "incorrect_port_assignment_slack_spine"
+    ],
+    "ingress_misroute": [
+      "ingress_misroute",
+      "ingress_misroute_slack_spine"
+    ],
+    "init_container_dependency_hang": [
+      "init_container_dependency_hang_hotel_reservation",
+      "init_container_dependency_hang_social_network"
+    ],
+    "integer_overflow_primary_key": [
+      "integer_overflow_primary_key_astronomy_shop",
+      "integer_overflow_primary_key_saleor"
+    ],
+    "internal_traffic_policy_local": [
+      "internal_traffic_policy_local_astronomy_shop",
+      "internal_traffic_policy_local_slack_spine"
+    ],
+    "k8s_target_port-misconfig": [
+      "k8s_target_port-misconfig_slack_spine"
+    ],
+    "kafka_poison_pill_hol_block": [
+      "kafka_poison_pill_hol_block",
+      "kafka_poison_pill_hol_block_slack_spine"
+    ],
+    "kafka_producer_leak": [
+      "kafka_producer_leak"
+    ],
+    "kafka_queue_problems": [
+      "kafka_queue_problems",
+      "kafka_queue_problems_slack_spine"
+    ],
+    "kubelet_crash": [
+      "kubelet_crash"
+    ],
+    "kubelet_eviction_threshold_misconfig": [
+      "kubelet_eviction_threshold_misconfig",
+      "kubelet_eviction_threshold_misconfig_slack_spine"
+    ],
+    "latent_sector_error": [
+      "latent_sector_error",
+      "latent_sector_error_saleor"
+    ],
+    "liveness_probe_too_aggressive": [
+      "liveness_probe_too_aggressive_astronomy_shop",
+      "liveness_probe_too_aggressive_hotel_reservation",
+      "liveness_probe_too_aggressive_social_network"
+    ],
+    "load_spike_rpc_retry_storm": [
+      "load_spike_rpc_retry_storm",
+      "load_spike_rpc_retry_storm_slack_spine"
+    ],
+    "loadgenerator_flood_homepage": [
+      "loadgenerator_flood_homepage",
+      "loadgenerator_flood_homepage_frappe"
+    ],
+    "misconfig_app": [
+      "misconfig_app_hotel_res"
+    ],
+    "missing_configmap": [
+      "missing_configmap_hotel_reservation"
+    ],
+    "missing_env_variable": [
+      "missing_env_variable_astronomy_shop",
+      "missing_env_variable_slack_spine"
+    ],
+    "missing_service": [
+      "missing_service_hotel_reservation"
+    ],
+    "missing_stale_cache_fallback": [
+      "missing_stale_cache_fallback_astronomy_shop",
+      "missing_stale_cache_fallback_long_delay_astronomy_shop"
+    ],
+    "mongodb_snapshot_write_lock": [
+      "mongodb_snapshot_write_lock_social_network"
+    ],
+    "mutating_webhook_resource_limits": [
+      "mutating_webhook_resource_limits_slack_spine",
+      "mutating_webhook_resource_limits_social_network"
+    ],
+    "namespace_memory_limit": [
+      "namespace_memory_limit",
+      "namespace_memory_limit_saleor"
+    ],
+    "network_policy_block": [
+      "network_policy_block",
+      "network_policy_block_slack_spine"
+    ],
+    "nightly_rebalance_oom": [
+      "nightly_rebalance_oom_hotel_reservation",
+      "nightly_rebalance_oom_saleor"
+    ],
+    "node_clock_drift": [
+      "node_clock_drift_hotel_reservation"
+    ],
+    "node_conntrack_exhaustion": [
+      "node_conntrack_exhaustion_frappe",
+      "node_conntrack_exhaustion_hotel_reservation"
+    ],
+    "operator_invalid_affinity_toleration": [
+      "operator_invalid_affinity_toleration"
+    ],
+    "operator_non_existent_storage": [
+      "operator_non_existent_storage"
+    ],
+    "operator_overload_replicas": [
+      "operator_overload_replicas"
+    ],
+    "operator_security_context_fault": [
+      "operator_security_context_fault"
+    ],
+    "operator_wrong_operator_image": [
+      "operator_wrong_operator_image"
+    ],
+    "operator_wrong_update_strategy_fault": [
+      "operator_wrong_update_strategy_fault"
+    ],
+    "persistent_volume_affinity_violation": [
+      "persistent_volume_affinity_violation",
+      "persistent_volume_affinity_violation_slack_spine"
+    ],
+    "pod_anti_affinity_deadlock": [
+      "pod_anti_affinity_deadlock_slack_spine"
+    ],
+    "pod_cidr_exhaustion": [
+      "pod_cidr_exhaustion_hotel_reservation",
+      "pod_cidr_exhaustion_slack_spine"
+    ],
+    "post_cache_record_format_mismatch": [
+      "post_cache_record_format_mismatch_social_network"
+    ],
+    "postgres_lock_contention_product_catalog": [
+      "postgres_lock_contention_product_catalog",
+      "postgres_lock_contention_saleor"
+    ],
+    "priority_preemption_cascade": [
+      "priority_preemption_cascade_hotel_reservation",
+      "priority_preemption_cascade_saleor"
+    ],
+    "profile_address_encryption_mismatch": [
+      "profile_address_encryption_mismatch_hotel_reservation"
+    ],
+    "profile_cache_invalid_json": [
+      "profile_cache_invalid_json_hotel_reservation"
+    ],
+    "profile_cache_unresolved_json_references": [
+      "profile_cache_unresolved_json_references_hotel_reservation"
+    ],
+    "profile_mongodb_eviction_unit_mismatch": [
+      "profile_mongodb_eviction_unit_mismatch_hotel_reservation"
+    ],
+    "psa_restricted_blocks_recreation": [
+      "psa_restricted_blocks_recreation_frappe",
+      "psa_restricted_blocks_recreation_hotel_reservation"
+    ],
+    "pvc_claim_mismatch": [
+      "pvc_claim_mismatch_saleor"
+    ],
+    "rate_service_wrong_consul_address": [
+      "rate_service_wrong_consul_address_hotel_reservation"
+    ],
+    "rbac_misconfiguration": [
+      "rbac_misconfiguration_saleor"
+    ],
+    "readiness_probe_misconfiguration": [
+      "astronomy_shop_failed_readiness_probe",
+      "readiness_probe_misconfiguration_hotel_reservation",
+      "readiness_probe_misconfiguration_slack_spine"
+    ],
+    "resource_request_too_large": [
+      "resource_request_too_large_slack_spine"
+    ],
+    "resource_request_too_small": [
+      "resource_request_too_small",
+      "resource_request_too_small_saleor"
+    ],
+    "revoke_auth_mongodb": [
+      "revoke_auth_frappe",
+      "revoke_auth_mongodb-1",
+      "revoke_auth_mongodb-2",
+      "revoke_auth_saleor"
+    ],
+    "rolling_update_misconfigured": [
+      "rolling_update_misconfigured_frappe",
+      "rolling_update_misconfigured_hotel_reservation",
+      "rolling_update_misconfigured_social_network"
+    ],
+    "saleor_checkout_statement_timeout_canary": [
+      "saleor_checkout_statement_timeout_canary"
+    ],
+    "scale_pod_zero": [
+      "scale_pod_zero_slack_spine",
+      "scale_pod_zero_social_net"
+    ],
+    "search_rate_retry_collapse": [
+      "search_rate_retry_collapse_hotel_reservation",
+      "search_rate_retry_collapse_slack_spine"
+    ],
+    "secret_rotation_stale_env_credentials": [
+      "secret_rotation_stale_env_credentials_astronomy_shop",
+      "secret_rotation_stale_env_credentials_saleor"
+    ],
+    "service_dns_resolution_failure": [
+      "service_dns_resolution_failure_astronomy_shop",
+      "service_dns_resolution_failure_slack_spine",
+      "service_dns_resolution_failure_social_network"
+    ],
+    "service_port_conflict": [
+      "service_port_conflict_astronomy_shop",
+      "service_port_conflict_hotel_reservation",
+      "service_port_conflict_social_network"
+    ],
+    "shop_service_failure": [
+      "astronomy_shop_ad_service_failure",
+      "astronomy_shop_cart_service_failure",
+      "astronomy_shop_cart_service_failure_saleor",
+      "astronomy_shop_payment_service_failure",
+      "astronomy_shop_payment_service_failure_saleor",
+      "astronomy_shop_product_catalog_service_failure",
+      "astronomy_shop_product_catalog_service_failure_saleor"
+    ],
+    "sidecar_port_conflict": [
+      "sidecar_port_conflict_astronomy_shop",
+      "sidecar_port_conflict_hotel_reservation",
+      "sidecar_port_conflict_social_network"
+    ],
+    "silent_data_corruption": [
+      "silent_data_corruption",
+      "silent_data_corruption_frappe"
+    ],
+    "slack_logins_unread_sends_all_slow": [
+      "slack_logins_unread_sends_all_slow"
+    ],
+    "slack_maintenance_collision": [
+      "slack_maintenance_collision"
+    ],
+    "slack_sends_fail_compliance_window": [
+      "slack_sends_fail_compliance_window"
+    ],
+    "slack_sends_fail_strict_mode": [
+      "slack_sends_fail_strict_mode"
+    ],
+    "slack_seq_lock_leak": [
+      "slack_distractor_volume_seq_lock",
+      "slack_seq_lock_leak"
+    ],
+    "slack_split_sequencer": [
+      "slack_split_sequencer"
+    ],
+    "stale_coredns_config": [
+      "stale_coredns_config_astronomy_shop",
+      "stale_coredns_config_social_network"
+    ],
+    "stale_hostaliases_dns_poisoning": [
+      "stale_hostaliases_dns_poisoning_astronomy_shop",
+      "stale_hostaliases_dns_poisoning_slack_spine"
+    ],
+    "storage_user_unregistered": [
+      "storage_user_unregistered-1",
+      "storage_user_unregistered-2",
+      "storage_user_unregistered_frappe",
+      "storage_user_unregistered_saleor"
+    ],
+    "stripe_feature_config": [
+      "stripe_feature_config_single"
+    ],
+    "taint_no_toleration": [
+      "taint_no_toleration_slack_spine",
+      "taint_no_toleration_social_network"
+    ],
+    "timeline_checkpoint_ids_in_feed": [
+      "timeline_checkpoint_ids_in_feed_social_network"
+    ],
+    "timeline_redis_acl_key_restriction": [
+      "timeline_redis_acl_key_restriction_social_network"
+    ],
+    "timeline_redis_client_limit_too_low": [
+      "timeline_redis_client_limit_too_low_social_network"
+    ],
+    "timeline_redis_output_buffer_unit_mismatch": [
+      "timeline_redis_output_buffer_unit_mismatch_social_network"
+    ],
+    "timeline_redis_replica_write_requirement": [
+      "timeline_redis_replica_write_requirement_social_network"
+    ],
+    "timeline_redis_snapshot_wrong_directory": [
+      "timeline_redis_snapshot_wrong_directory_social_network"
+    ],
+    "trainticket_f17_nested_sql_select_clause_error": [
+      "trainticket_f17_nested_sql_select_clause_error"
+    ],
+    "trainticket_f22_sql_column_name_mismatch_error": [
+      "trainticket_f22_sql_column_name_mismatch_error",
+      "trainticket_f22_sql_column_name_mismatch_error_saleor"
+    ],
+    "unschedulable_incorrect_port_assignment": [
+      "unschedulable_incorrect_port_assignment",
+      "unschedulable_incorrect_port_assignment_frappe"
+    ],
+    "update_incompatible_correlated": [
+      "update_incompatible_correlated",
+      "update_incompatible_correlated_slack_spine"
+    ],
+    "valkey_auth_disruption": [
+      "redis_auth_disruption_slack_spine",
+      "valkey_auth_disruption"
+    ],
+    "valkey_memory_disruption": [
+      "valkey_memory_disruption",
+      "valkey_memory_disruption_frappe"
+    ],
+    "workload_imbalance": [
+      "workload_imbalance",
+      "workload_imbalance_slack_spine"
+    ],
+    "workspace_gateway_cascade": [
+      "workspace_gateway_cascade_replicated",
+      "workspace_gateway_cascade_single"
+    ],
+    "wrong_bin_usage": [
+      "wrong_bin_usage",
+      "wrong_bin_usage_saleor"
+    ],
+    "wrong_dns_policy": [
+      "wrong_dns_policy_hotel_reservation",
+      "wrong_dns_policy_saleor",
+      "wrong_dns_policy_social_network"
+    ],
+    "wrong_service_selector": [
+      "service_wrong_pod_selection_frappe",
+      "service_wrong_pod_selection_hotel_reservation",
+      "wrong_service_selector_astronomy_shop",
+      "wrong_service_selector_hotel_reservation",
+      "wrong_service_selector_slack_spine"
+    ]
+  }
+}
