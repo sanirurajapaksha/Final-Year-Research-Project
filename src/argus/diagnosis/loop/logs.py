@@ -1,0 +1,388 @@
+"""LOGS step of the sweep: the errors in the app's own logs (read-only, no LLM).
+
+Some faults leave every Kubernetes object looking healthy and show only in what the app writes: a
+refused login, a bad config value, a full disk, a dependency that refuses connections. M1 sends these as
+log signals, but in live runs it sends nothing, so with ARGUS_M2_SWEEP_LOGS on the sweep reads them.
+
+What it reads: one pod per workload, the worst one. A container that crashed in the last few minutes
+gives its crashed run (`--previous`), whose last lines say why it died; any other pod gives its last
+LOG_TAIL lines from the last LOG_SINCE. Workloads with a problem now go first, at most MAX_LOG_READS
+reads. A pod that never ran (a bad image, no node) has no logs and is skipped.
+
+What counts as an error: a line logged at error level or worse, the way loggers write it (ERROR, ERR,
+ERRO, fail:, <error>, level=error, "level":50, E1214 ...), or a line at any level that names a failure
+("connection refused", "no space left on device", "authentication failed", "failed to" ...). Lines that
+differ only in numbers, ids or quoted values are one error, counted. Each workload gets one line: its
+worst error (fatal before error, a named failure before a bare level, the earliest first), how often and
+how recently it was logged, and a second error if there is one.
+
+Now or past: an error logged in the last LOG_NOW_S seconds is happening now, so it makes its workload a
+suspect like any other problem now; an older one is past only. A crashed run's errors count as now while
+its workload is unhealthy now. Among workloads, a fatal error comes before an error, since a process
+that died is a cause more often than a symptom. Then the one whose errors started first comes first: a
+failure spreads from where it starts to the callers that wait on it. The cluster's own lines about a
+workload (a crash, pods not ready) come before its log lines.
+
+Every kept line goes through prompts.clean before it is stored: secrets, tokens, passwords in URLs and
+IP addresses are redacted, and the line is cut short. The app's own addresses are named first: a
+Service's cluster IP or a pod's IP becomes that Service's or workload's name, so "dial tcp
+10.96.0.20:27017: connection refused" says who could not be reached (mongodb-geo:27017), and the
+adapter can follow it from the caller to the service it names. M2 keeps no raw log text, but SREGym's
+run log (integrations/sregym) keeps the first 2000 characters of every read's output, logs included.
+"""
+
+import json
+import math
+import re
+from dataclasses import dataclass
+from datetime import datetime
+
+from argus.diagnosis.loop.sweep import (
+    CRASH_WINDOW_S,
+    MESSAGE_CHARS,
+    Finding,
+    SweepReport,
+    _age,
+    _ago,
+    _by_owner,
+    _Pod,
+    _pod_rank,
+)
+from argus.diagnosis.ports.base import ReadExecutor, guarded_run
+from argus.diagnosis.prompts import clean
+
+CURRENT = "kubectl logs {pod} -n {ns} -c {container} --tail={tail} --since={since} --timestamps"
+PREVIOUS = "kubectl logs {pod} -n {ns} -c {container} --previous --tail={tail} --timestamps"
+LOG_TAIL = 200  # lines per read
+LOG_SINCE = "10m"  # how far back a running container's logs are read
+LOG_NOW_S = 120  # an error logged this recently is happening now
+MAX_LOG_READS = 30  # one read per workload, problems first
+ERRORS_SHOWN = 2  # distinct errors in one workload's line
+ERROR_CHARS = 120  # each error's text in that line
+CLEAN_CHARS = 2000  # a log line is cleaned whole (up to this), then cut: a cut can't split a secret
+
+# Levels as loggers write them: ERRO and FATA (logrus), ERR, FTL and PNC (zerolog), fail and crit (.NET).
+FATAL_LEVELS = {"fatal", "fata", "ftl", "panic", "pani", "pnc", "dpanic"}
+ERROR_LEVELS = {"error", "erro", "err", "eror", "fail", "critical", "crit", "severe", "alert", "emerg"}
+OTHER_LEVELS = {
+    "warn",
+    "warning",
+    "wrn",
+    "info",
+    "inf",
+    "notice",
+    "debug",
+    "dbg",
+    "debu",
+    "trace",
+    "trc",
+    "trac",
+}
+LETTER_LEVELS = {"F": "fatal", "E": "error"}  # glog, Ruby and MongoDB write one letter; W, I, D are other
+
+# What `kubectl logs --timestamps` puts before each line: 2026-12-14T09:59:50.123456789Z
+STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s?")
+APP_STAMP = re.compile(
+    r"^\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s*"
+)
+TIME_FIELD = re.compile(r'^time="[^"]*"\s*')  # logrus's text format starts with its own time
+GLOG = re.compile(r"^([IWEF])\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\S+:\d+\]\s*")  # E1214 10:00:00.1 1 a.go:5]
+RUBY = re.compile(r"^([DIWEF]), \[[^\]]*\]\s+\w+ -- [^:]*:\s*")  # E, [2026-12-14T10:00:00 #1] ERROR -- :
+LEVEL_NAMES = "|".join(sorted(FATAL_LEVELS | ERROR_LEVELS | OTHER_LEVELS, key=len, reverse=True))
+# level=error, "severity": "ERROR", lvl=50; a level word or pino's two digits, so "water level: 5" is no level
+LEVEL_FIELD = re.compile(
+    rf"(?i)(?<![\w.])(?:level|lvl|severity|loglevel)\s*[=:]\s*[\"']?({LEVEL_NAMES}|\d{{2}})(?![\w-])"
+)
+LEVEL_WORD = re.compile(rf"(?i)(?<![\w.-])({LEVEL_NAMES})(?![\w-])")
+HEAD = 40  # loggers write the level near the start; a level word further on is part of the message
+JSON_LEVELS = ("level", "lvl", "severity", "levelname", "loglevel", "log.level", "s")
+JSON_MESSAGES = ("msg", "message", "log", "text")
+JSON_ERRORS = ("error", "err", "exception", "error.message")
+
+# With no level: a line that says it failed.
+FATAL_TEXT = re.compile(r"(?i)(?<![\w-])(?:panic|fatal)(?![\w-])")
+ERROR_TEXT = re.compile(r"(?i)(?<![\w-])(?:error|exception)(?![\w-])")
+ERROR_NAME = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b")  # ValueError, java.net.ConnectException
+NO_ERROR = re.compile(r"(?i)(?<![\w-])(?:error|err)\s*[=:]\s*(?:<nil>|nil|null|none|\"\"|'')")
+# At any level: a failure named in words.
+FAILURES = (
+    # the network: a dependency that is down, unreachable or too slow
+    "connection refused",
+    "connection reset",
+    "broken pipe",
+    "no route to host",
+    "network is unreachable",
+    "no such host",
+    "name resolution",
+    "server misbehaving",
+    "i/o timeout",
+    "timed out",
+    "deadline exceeded",
+    "unavailable",
+    # access: a refused login or a missing permission
+    "not authorized",
+    "unauthorized",
+    "authentication failed",
+    "authentication required",
+    "auth failed",
+    "access denied",
+    "permission denied",
+    "invalid credentials",
+    "invalid password",
+    # the disk, memory and files
+    "no space left on device",
+    "read-only file system",
+    "disk quota exceeded",
+    "out of memory",
+    "cannot allocate memory",
+    "too many open files",
+    # certificates
+    "x509",
+    "certificate has expired",
+    "unknown authority",
+    # anything else the app says it could not do
+    "failed to",
+    "unable to",
+    "could not",
+    "cannot",
+    "can't",
+)
+FAILURE = re.compile(r"(?i)(?<![\w-])(?:" + "|".join(re.escape(p) for p in FAILURES) + r")(?![\w-])")
+# What varies between lines of one error: quoted values, long hex ids and numbers.
+VARYING = re.compile(r"\"[^\"]*\"|'[^']*'|\b[0-9a-f]{8,}\b|\d+", re.IGNORECASE)
+IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")  # the addresses prompts.clean redacts
+
+
+@dataclass
+class LogError:
+    """One distinct error in a read's output."""
+
+    level: str  # fatal or error
+    named: bool  # it names a failure ("connection refused"), not just a level
+    text: str  # its latest line: cleaned and cut short
+    count: int
+    first_s: float | None  # how long ago its first and its latest line were logged
+    last_s: float | None
+
+
+@dataclass
+class _LogRead:
+    workload: str
+    command: str
+    crashed: bool  # the run that crashed (--previous), not the one running now
+    crashed_s: float | None  # when that run ended
+
+
+def log_findings(
+    reads: ReadExecutor,
+    namespace: str,
+    pods: list[_Pod],
+    found: list[Finding],
+    report: SweepReport,
+    ip_names: dict[str, str] | None = None,
+) -> list[Finding]:
+    """Read each workload's logs, problems first, and turn their errors into one finding per workload.
+    `found`: the sweep's other findings, whose problems now decide the order. `ip_names`: the app's
+    own addresses and whose they are. Each read is noted in the report; a failed one is skipped."""
+    ranks: dict[str, int] = {}
+    for f in found:
+        if f.now:
+            ranks[f.component] = min(ranks.get(f.component, f.rank), f.rank)
+    made: list[tuple[float, Finding]] = []
+    for read in plan(pods, ranks, namespace):
+        output = _read_text(reads, read.command, report)
+        errors = error_lines(output, report.at, ip_names) if output is not None else []
+        if errors:
+            made.append(_finding(read, errors, read.workload in ranks))
+    made.sort(key=lambda pair: (pair[1].rank, -pair[0]))  # within a rank, the earliest errors first
+    return [f for _, f in made]
+
+
+def plan(pods: list[_Pod], ranks: dict[str, int], namespace: str) -> list[_LogRead]:
+    """One read per workload with a pod that has run: that pod's crashed run when one of its containers
+    crashed in the last CRASH_WINDOW_S, else its recent lines. `ranks`: workloads with a problem now and
+    how bad it is; they go first, worst first. Then crashes, then by name; at most MAX_LOG_READS."""
+    planned: list[_LogRead] = []
+    for workload, group in _by_owner(pods).items():
+        ran = [p for p in group if p.ran and p.containers]
+        if not ran:
+            continue  # never started: no logs to read
+        pod = min(ran, key=_worst_pod)
+        crashed = (
+            bool(pod.restarted) and pod.last_restart_s is not None and pod.last_restart_s <= CRASH_WINDOW_S
+        )
+        command = (PREVIOUS if crashed else CURRENT).format(
+            pod=pod.name,
+            ns=namespace,
+            container=pod.restarted if crashed else pod.containers[0],
+            tail=LOG_TAIL,
+            since=LOG_SINCE,
+        )
+        planned.append(_LogRead(workload, command, crashed, pod.last_restart_s))
+    planned.sort(key=lambda r: (ranks.get(r.workload, math.inf), not r.crashed, r.workload))
+    return planned[:MAX_LOG_READS]
+
+
+def _worst_pod(pod: _Pod) -> tuple:
+    """A pod with a problem first (the worst), then the one that restarted last, then by name."""
+    restarted = pod.last_restart_s if pod.last_restart_s is not None else math.inf
+    return (pod.problem is None, _pod_rank(pod.problem), restarted, pod.name)
+
+
+def _read_text(reads: ReadExecutor, command: str, report: SweepReport) -> str | None:
+    """One log read's output; None when it failed. The read is noted in the report either way."""
+    result = guarded_run(reads, command)
+    note = ""
+    if not result.ok:
+        first = result.output.strip().splitlines()[0] if result.output.strip() else "failed"
+        note = clean(first, MESSAGE_CHARS)
+    report.reads.append({"what": "logs", "command": command, "ok": result.ok, "note": note})
+    return result.output if result.ok else None
+
+
+def _finding(read: _LogRead, errors: list[LogError], unhealthy: bool) -> tuple[float, Finding]:
+    """The workload's line, and how long ago the errors it shows started."""
+    if read.crashed:
+        shown, now = errors[:ERRORS_SHOWN], unhealthy
+        listed = _listed(shown, when=False)  # all from the one run that crashed
+        text = f"logged before its last crash: {listed}"
+        if not now:
+            text = f"past only: logged before a crash {_ago(read.crashed_s)} ago: {listed}"
+    else:
+        recent = [e for e in errors if e.last_s is not None and e.last_s <= LOG_NOW_S]
+        now = bool(recent)
+        shown = (recent or errors)[:ERRORS_SHOWN]
+        text = f"{_kind(shown[0])} in its logs now: {_listed(shown)}"
+        if not now:  # each error says when it was last logged
+            text = f"past only: {_kind(shown[0])} in its logs: {_listed(shown)}"
+    fatal = shown[0].level == "fatal"
+    rank = (10 if fatal else 11) if now else 23
+    started = max(e.first_s or 0.0 for e in shown)
+    return started, Finding(read.workload, "log_fatal" if fatal else "log_error", text, now, rank)
+
+
+def _kind(error: LogError) -> str:
+    return "fatal error" if error.level == "fatal" else "error"
+
+
+def _listed(errors: list[LogError], when: bool = True) -> str:
+    """ "dial tcp mongodb-geo:27017: connection refused (x37, last 12s ago); also: ..." """
+    parts = []
+    for e in errors:
+        detail = f"x{e.count}" + (f", last {_ago(e.last_s)} ago" if when and e.last_s is not None else "")
+        parts.append(f"{e.text} ({detail})")
+    return "; also: ".join(parts)
+
+
+# ---------- reading the lines ----------
+
+
+def error_lines(output: str, now: datetime, ip_names: dict[str, str] | None = None) -> list[LogError]:
+    """The distinct errors in one log read, worst first: fatal before error, a named failure before a
+    bare level, then the one that started first. Lines of one error differ only in what VARYING matches."""
+    groups: dict[str, LogError] = {}
+    for raw in output.splitlines():
+        line = error_line(raw, now, ip_names)
+        if line is None:
+            continue
+        key = VARYING.sub("#", line.text.lower())
+        group = groups.get(key)
+        if group is None:
+            groups[key] = line
+            continue
+        group.count += 1
+        group.text = line.text  # the latest wording
+        group.named = group.named or line.named
+        if line.level == "fatal":
+            group.level = "fatal"
+        if line.last_s is not None:  # kubectl prints lines oldest first: this one is the latest
+            group.last_s = line.last_s
+            group.first_s = line.last_s if group.first_s is None else group.first_s
+    return sorted(groups.values(), key=_worst_error)
+
+
+def _worst_error(e: LogError) -> tuple:
+    return (e.level != "fatal", not e.named, -(e.first_s if e.first_s is not None else 0.0))
+
+
+def error_line(raw: str, now: datetime, ip_names: dict[str, str] | None = None) -> LogError | None:
+    """One line of `kubectl logs --timestamps` as an error, or None when it is not one. `ip_names`:
+    the app's own addresses, shown by name; every other address is redacted."""
+    stamp = STAMP.match(raw)
+    age = _age(stamp.group(1), now) if stamp else None
+    level, message = parsed((raw[stamp.end() :] if stamp else raw).strip())
+    message = message.strip()
+    if not message:
+        return None
+    if ip_names:
+        message = IPV4.sub(lambda m: ip_names.get(m.group(0), m.group(0)), message)
+    named = FAILURE.search(message) is not None
+    if not level:
+        plain = NO_ERROR.sub("", message)  # "err=<nil>" says there was no error
+        if FATAL_TEXT.search(plain):
+            level = "fatal"
+        elif ERROR_TEXT.search(plain) or ERROR_NAME.search(plain) or named:
+            level = "error"
+        else:
+            return None
+    elif level == "other":
+        if not named:
+            return None  # an info or warning line that names no failure
+        level = "error"
+    return LogError(level, named, _cut(clean(message, CLEAN_CHARS)), 1, age, age)
+
+
+def parsed(body: str) -> tuple[str, str]:
+    """(level, message) of one log line. The level is fatal, error or other, or "" when the line has
+    none; the message is the line without its own time, or a JSON line's message and error."""
+    if body.startswith("{"):
+        record = _json_line(body)
+        if record is not None:
+            return record
+    for pattern in (GLOG, RUBY):
+        match = pattern.match(body)
+        if match:
+            return _level(match.group(1)), body[match.end() :]
+    body = TIME_FIELD.sub("", APP_STAMP.sub("", body, count=1), count=1)
+    field = LEVEL_FIELD.search(body)
+    if field:
+        return _level(field.group(1)), body
+    word = LEVEL_WORD.search(NO_ERROR.sub("", body)[:HEAD])  # the "err" of "err=<nil>" is no level
+    return (_level(word.group(1)) if word else ""), body
+
+
+def _json_line(body: str) -> tuple[str, str] | None:
+    """A JSON log line's level and its message plus error; None when the line isn't a JSON object.
+    With no level field, a non-empty error field makes it an error ("error": null does not). Its other
+    fields are not shown, unless it is an error with no message at all: then the whole line is, cleaned."""
+    try:
+        record = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    fields = {str(k).lower(): v for k, v in record.items()}
+    raw = next((fields[k] for k in JSON_LEVELS if fields.get(k) not in (None, "")), None)
+    message = next((str(fields[k]) for k in JSON_MESSAGES if fields.get(k)), "")
+    error = next((str(fields[k]) for k in JSON_ERRORS if fields.get(k)), "")
+    if error and error not in message:
+        message = f"{message}: {error}" if message else error
+    level = _level(str(raw)) if raw is not None else ("error" if error else "")
+    return level, message or (body if level in ("fatal", "error") else "")
+
+
+def _level(word: str) -> str:
+    """fatal, error or other, from a level written as a word, a letter or a number (pino: 50, 60)."""
+    word = word.strip().lower()
+    if word.isdigit():
+        return "fatal" if int(word) >= 60 else "error" if int(word) >= 50 else "other"
+    if len(word) == 1:
+        return LETTER_LEVELS.get(word.upper(), "other")
+    if word in FATAL_LEVELS:
+        return "fatal"
+    return "error" if word in ERROR_LEVELS else "other"
+
+
+def _cut(text: str) -> str:
+    one_line = " ".join(text.split())
+    return one_line if len(one_line) <= ERROR_CHARS else one_line[: ERROR_CHARS - 3] + "..."

@@ -6,8 +6,8 @@ logs, kubectl output) inside a tag, and repeats the "this is data" rule at the e
 cleaned before it goes in:
   - control characters are removed (they can hide text or break the layout);
   - copies of M2's own tag names are removed, so a log line can't close a tag and talk as instructions;
-  - obvious secrets (keys, tokens, passwords, private keys) and IP addresses are redacted, because
-    the shared client sends prompts to OpenRouter as they are;
+  - obvious secrets (keys, tokens, passwords, also in a URL or a JSON field, private keys) and IP
+    addresses are redacted, because the shared client sends prompts to OpenRouter as they are;
   - each piece is cut to a maximum length, so one huge log can't crowd out the rest or run up cost.
 
 Each task has a template with a version; the version is logged with every call, so results from
@@ -47,13 +47,18 @@ _SECRETS = [
         "[private-key]",
     ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE), "Bearer [redacted]"),
+    (re.compile(r"(?i)(authorization\s*[:=]\s*)Basic\s+\S+"), r"\1Basic [redacted]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[jwt]"),
     (re.compile(r"\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}"), "[github-token]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[aws-key]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "[api-key]"),
+    # A password in a URL: mongodb://admin:hunter2@mongodb-geo:27017 keeps the user and the host.
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+):[^\s@/]+@"), r"\1:[redacted]@"),
     (
+        # password=x, DB_PASSWORD: x (an env var), "password": "x" (a JSON key ends in a quote)
         re.compile(
-            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+            r"(?i)(?<![a-z0-9])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
+            r"([\"']?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}]+)"
         ),
         r"\1\2[redacted]",
     ),

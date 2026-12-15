@@ -7,11 +7,12 @@ the reads show (memory limit, image, port, selector, taint, storage class), and 
 or was wrong only in the past. SREGym's noise (a pod killed, a delay, a burst of load) passes within
 minutes, so only what is wrong now makes a component a suspect; past trouble is reported as past.
 The checks on the app's own objects are here; those below it (nodes, where pods can go, network
-policies, storage) are in loop/below.py.
+policies, storage) are in loop/below.py. With `logs` (ARGUS_M2_SWEEP_LOGS), one more read per workload
+gives the errors in its own logs, cleaned of secrets and IPs (loop/logs.py).
 
 merge() adds the lines to M1's context, so the adapter turns them into candidates like any other
 evidence: a component with a problem now counts as failing, and each such problem is one signal.
-Not read yet: logs, and Calico's own policies (crd.projectcalico.org).
+Not read yet: Calico's own policies (crd.projectcalico.org).
 """
 
 import difflib
@@ -130,7 +131,11 @@ class SweepReport:
         now = self.now()
         signals = [
             AnomalySignal(
-                service=f.component, source="k8s", name=f.signal, timestamp=self.at, evidence=f.text
+                service=f.component,
+                source="log" if f.signal.startswith("log_") else "k8s",  # log_error, log_fatal: loop/logs.py
+                name=f.signal,
+                timestamp=self.at,
+                evidence=f.text,
             )
             for f in now
         ]
@@ -166,9 +171,14 @@ def now_utc() -> datetime:
     return datetime.now(UTC)
 
 
-def run_sweep(reads: ReadExecutor, namespace: str, now: datetime | None = None) -> SweepReport:
-    """Run the eight reads and turn them into findings. A failed or unreadable read is noted and skipped."""
-    from argus.diagnosis.loop import below  # here, not at the top: below.py builds on this module
+def run_sweep(
+    reads: ReadExecutor, namespace: str, now: datetime | None = None, logs: bool = False
+) -> SweepReport:
+    """Run the eight reads and turn them into findings; with `logs`, also read each workload's logs.
+    A failed or unreadable read is noted and skipped."""
+    # Here, not at the top: below.py and logs.py build on this module.
+    from argus.diagnosis.loop import below
+    from argus.diagnosis.loop.logs import log_findings
 
     report = SweepReport(namespace=namespace, at=now or now_utc())
     items = {
@@ -202,6 +212,8 @@ def run_sweep(reads: ReadExecutor, namespace: str, now: datetime | None = None) 
     claim_owner = {name: p.owner for p in pods for name in p.claims}
     unhealthy = {f.component for f in found if f.now}
     found += _event_findings(items["events"], pods, known, unhealthy, report.at, claim_owner)
+    if logs:  # ARGUS_M2_SWEEP_LOGS: the errors in each workload's own logs
+        found += log_findings(reads, namespace, pods, found, report, _ip_names(services, pods))
     report.findings = _capped(found)
     report.names = _unique([*(w.name for w in workloads), *(p.owner for p in pods), *_names(services)])
     node_names = {n.name for n in nodes}
@@ -263,6 +275,10 @@ class _Pod:
     affinity: list[dict] = field(default_factory=list)  # required node-affinity terms (any one will do)
     requests: dict[str, tuple[float, str]] = field(default_factory=dict)  # cpu/memory -> (amount, as written)
     claims: list[str] = field(default_factory=list)  # the volume claims it mounts
+    containers: list[str] = field(default_factory=list)  # its containers' names, in the spec's order
+    restarted: str = ""  # the container whose previous run ended last; "" when none has restarted
+    ran: bool = False  # a container is running or has run, so there are logs to read
+    ip: str = ""  # its pod IP: an error naming this address is about this pod's workload
 
 
 def _pod(item: dict, now: datetime) -> _Pod | None:
@@ -271,8 +287,15 @@ def _pod(item: dict, now: datetime) -> _Pod | None:
         return None  # a finished job's pod, or one on its way out (noise kills pods): nothing to judge
     containers = spec.get("containers") or []
     states = status.get("containerStatuses") or []
-    last = [s["lastState"]["terminated"] for s in states if (s.get("lastState") or {}).get("terminated")]
-    last.sort(key=lambda t: t.get("finishedAt") or "")
+    ended = sorted(  # (container, how its previous run ended), the latest last
+        (
+            (s.get("name", ""), s["lastState"]["terminated"])
+            for s in states
+            if (s.get("lastState") or {}).get("terminated")
+        ),
+        key=lambda pair: pair[1].get("finishedAt") or "",
+    )
+    last = [terminated for _, terminated in ended]
     problem, detail = _pod_problem(status, states)
     scheduled = next((c for c in status.get("conditions") or [] if c.get("type") == "PodScheduled"), {})
     node_affinity = (spec.get("affinity") or {}).get("nodeAffinity") or {}
@@ -311,6 +334,10 @@ def _pod(item: dict, now: datetime) -> _Pod | None:
             for v in spec.get("volumes") or []
             if (v.get("persistentVolumeClaim") or {}).get("claimName")
         ],
+        containers=[c["name"] for c in containers if c.get("name")],
+        restarted=ended[-1][0] if ended else "",
+        ran=bool(ended) or any({"running", "terminated"} & set(s.get("state") or {}) for s in states),
+        ip=status.get("podIP") or "",
     )
 
 
@@ -565,6 +592,17 @@ def _closest_labels(selector: dict[str, str], pods: list[_Pod]) -> str:
 
 def _names(services: list[dict]) -> list[str]:
     return [(s.get("metadata") or {}).get("name", "") for s in services]
+
+
+def _ip_names(services: list[dict], pods: list[_Pod]) -> dict[str, str]:
+    """The app's own addresses: each Service's cluster IP -> its name, each pod's IP -> its workload.
+    A log line that names one of them is about that component, so it is shown by name, not redacted."""
+    names = {p.ip: p.owner for p in pods if p.ip}
+    for svc in services:
+        address = (svc.get("spec") or {}).get("clusterIP") or ""
+        if address and address != "None":  # a headless service has no address of its own
+            names[address] = (svc.get("metadata") or {}).get("name", "")
+    return names
 
 
 # ---------- events ----------

@@ -17,7 +17,7 @@
 
 ## Switches
 
-M2 reads six environment variables. A value set in code wins over each of them.
+M2 reads seven environment variables. A value set in code wins over each of them.
 
 | Variable | Unset (default) | Set |
 |---|---|---|
@@ -26,6 +26,7 @@ M2 reads six environment variables. A value set in code wins over each of them.
 | `ARGUS_M2_PRESET` | `ach_rca`, the full method | The version of M2 to run: `greedy`, `A2`, `A3`, `A4`, `ach_rca` or `A5-hop` (see `core/config.py`). Any other value stops the run |
 | `ARGUS_M2_TRAJECTORY` | no step-by-step log | `on`: each diagnosis logs every step of the loop (see Trajectory below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace and the nodes, volumes and network policies under it itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_SWEEP_LOGS` | the sweep reads no logs | `on`, with `ARGUS_M2_SWEEP=on`: the sweep also reads each workload's logs and keeps their error lines, cleaned of secrets and IP addresses (see Logs below). On without the sweep stops the run, and so does any value but on or off |
 | `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. Until the loop reads `use_eig`, `A2` and `A3` run the same.
@@ -77,7 +78,19 @@ The checks below the app are in `loop/below.py`. Each line goes on the workload 
 
 Only what is wrong now makes a component a suspect: it counts as failing, and each such problem is one signal for the adapter. Past trouble is shown as a line starting "past only": restarts of pods that are all ready now and not restarting again and again, or a warning last seen over 3 minutes ago or on a component that is healthy now. A pod that was just replaced and is still starting is reported as replaced, not as a problem, because SREGym's noise kills pods. A young pod of a deployment changed since it was created still counts, since it is the new version. At most 12 lines, 3 per component, problems now first.
 
-A read that fails or is refused is noted and skipped, and nothing is concluded from its empty list: a claim is called missing only if the claims were read. On SREGym the reads go through its API proxy. The proxy blocks only proxying into a node's kubelet, so `get nodes` passes; whether the agent's account may list nodes, volumes and storage classes on our cluster is not yet checked live. Not read yet: logs, and Calico's own policies (`crd.projectcalico.org`).
+A read that fails or is refused is noted and skipped, and nothing is concluded from its empty list: a claim is called missing only if the claims were read. On SREGym the reads go through its API proxy. The proxy blocks only proxying into a node's kubelet, so `get nodes` passes; whether the agent's account may list nodes, volumes and storage classes on our cluster is not yet checked live. Not read yet: Calico's own policies (`crd.projectcalico.org`).
+
+### Logs
+
+With `ARGUS_M2_SWEEP_LOGS=on` as well, the sweep reads the errors in each workload's own logs (`loop/logs.py`). Some faults leave every object looking healthy and show only there: a refused login, a bad config value, a full disk, a dependency that refuses connections.
+
+- **What it reads:** one pod per workload, the worst one: `kubectl logs POD -n NS -c CONTAINER --tail=200 --since=10m --timestamps`. A container that crashed in the last 5 minutes gives its crashed run instead (`--previous`), whose last lines say why it died. Workloads with a problem now go first, at most 30 reads. A pod that never ran (a bad image, no node) has no logs and is skipped.
+- **What counts as an error:** a line logged at error level or worse, as loggers write it (`ERROR`, `ERR`, `ERRO`, `fail:`, `<error>`, `level=error`, `"level":50`, `E1214 ...`), or a line at any level that names a failure (`connection refused`, `no space left on device`, `authentication failed`, `failed to` ...). Lines that differ only in numbers, ids or quoted values are one error, counted.
+- **The line:** each workload gets one, with its worst error (fatal before error, a named failure before a bare level, the earliest first), how often and how recently it was logged, and a second error if there is one. For example: `geo: error in its logs now: ERR cmd/geo/db.go:31 > query failed: not authorized on geo-db ... (x2, last 40s ago)`. An error logged in the last 2 minutes makes the workload a suspect; an older one is past only. A crashed run's errors count while the workload is unhealthy now. Among workloads, a fatal error comes before an error, since a process that died is a cause more often than a symptom. Then the one whose errors started first comes first, since a failure spreads from where it starts to the callers waiting on it. The cluster's own lines about a workload, such as a crash or pods not ready, come before its log lines.
+- **Signals:** the lines become `log_error` and `log_fatal` signals, the names M1 uses, so the rules and the adapter use them as they use M1's. A caller's "failed to connect to mongodb-geo" points at `mongodb-geo` when that is crashing.
+- **Privacy:** every kept line is cleaned before it is stored (`prompts.clean`): passwords (also in a URL, a JSON field or an env var such as `DB_PASSWORD=`), tokens, keys and IP addresses are redacted, and the line is cut to 120 characters. M2 keeps no raw log text. SREGym's run log does: it keeps the first 2000 characters of every read's output, so with this switch on, raw log lines reach `argus_runlog.jsonl`. That is why the logs have a switch of their own.
+
+On SREGym the log reads go through its API proxy too, which treats only `--follow` streams specially. Whether the agent's account may read pod logs on our cluster is not yet checked live; a refused read is noted and skipped.
 
 ## Answer
 

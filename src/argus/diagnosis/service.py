@@ -101,8 +101,9 @@ def _run(
         settings = load_settings()
         llm = llm_from_env(settings.llm_model) if settings.m2_use_llm else None
     controller = Controller(cfg, llm=llm, reads=reads, scorer=RuleScorer())
-    # SWEEP (ARGUS_M2_SWEEP): M2's own first look at the namespace, added to M1's context.
-    swept = run_sweep(controller.reads, cfg.namespace) if cfg.sweep else None
+    # SWEEP (ARGUS_M2_SWEEP): M2's own first look at the namespace, added to M1's context; with
+    # ARGUS_M2_SWEEP_LOGS, the errors in each workload's logs too.
+    swept = run_sweep(controller.reads, cfg.namespace, logs=bool(cfg.sweep_logs)) if cfg.sweep else None
     if swept is not None:
         context = swept.merge(context)
     ctx = adapt(context, cfg.namespace, scheme="hop" if cfg.graph_priors == "hop" else "almanac")

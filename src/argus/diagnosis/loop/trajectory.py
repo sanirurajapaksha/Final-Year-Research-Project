@@ -118,6 +118,7 @@ def to_events(
                 "per_component": cfg.per_component,
                 "generator": cfg.generator,
                 "sweep": cfg.sweep,
+                "sweep_logs": cfg.sweep_logs,
                 "judge_answer": cfg.judge_answer,
             },
         }

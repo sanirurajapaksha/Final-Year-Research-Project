@@ -1,4 +1,5 @@
-"""SWEEP: M2's own first look at the app's namespace (four reads, plain Python, no LLM)."""
+"""SWEEP: M2's own first look at the app's namespace and the cluster under it (eight reads, plus one log
+read per workload with ARGUS_M2_SWEEP_LOGS; plain Python, no LLM)."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -6,11 +7,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from argus.contracts import AnomalySignal, SemanticContext, ServiceNode
-from argus.diagnosis.core.config import SWEEP_SWITCH, DiagnosisConfig
+from argus.diagnosis.core.config import SWEEP_LOGS_SWITCH, SWEEP_SWITCH, DiagnosisConfig
 from argus.diagnosis.core.readonly import is_read_only
 from argus.diagnosis.loop import below, sweep
 from argus.diagnosis.loop.context_adapter import adapt
+from argus.diagnosis.loop.logs import CURRENT, LOG_SINCE, LOG_TAIL, PREVIOUS
 from argus.diagnosis.loop.sweep import MAX_LINES, PER_COMPONENT, READS, run_sweep
+from argus.diagnosis.ports.base import ReadResult
 from argus.diagnosis.ports.fakes import FakeReadExecutor
 from argus.diagnosis.service import diagnose, diagnose_report
 
@@ -964,7 +967,7 @@ def test_the_trajectory_records_what_the_sweep_read_and_found(monkeypatch, tmp_p
     diagnose(SemanticContext(), config=DiagnosisConfig(namespace=NS, sweep=True), reads=_hotel())
     lines_ = [json.loads(line) for line in (tmp_path / "m2_trajectory.jsonl").read_text().splitlines()]
     assert [line["event"] for line in lines_][:2] == ["start", "sweep"]
-    assert lines_[0]["config"]["sweep"] is True
+    assert (lines_[0]["config"]["sweep"], lines_[0]["config"]["sweep_logs"]) == (True, False)
     swept = lines_[1]
     assert [r["ok"] for r in swept["reads"]] == [True] * 8
     assert [line.split(":")[0] for line in swept["now"]] == ["geo"]
@@ -985,3 +988,224 @@ def test_with_the_judge_answer_on_the_taint_and_the_tolerations_reach_the_judge(
         "geo: no node can take its pods now: node kind-worker: taint sre-fault=blocked:NoSchedule "
         "not tolerated; its pods tolerate only dummy-key:NoSchedule"
     ) in top.evidence[:5]  # what the SREGym agent sends the judge after the root cause
+
+
+# ---------- logs: ARGUS_M2_SWEEP_LOGS ----------
+
+
+def logs_of(pod_name: str, container: str, *, previous: bool = False) -> str:
+    """The sweep's log read of one container: its recent lines, or its crashed run's."""
+    template = PREVIOUS if previous else CURRENT
+    return template.format(pod=pod_name, ns=NS, container=container, tail=LOG_TAIL, since=LOG_SINCE)
+
+
+def logged(*lines: tuple[float, str]) -> str:
+    """What `kubectl logs --timestamps` prints: (seconds ago, line) pairs, oldest first."""
+    return "\n".join(f"{stamp(ago)} {text}" for ago, text in lines)
+
+
+GEO_LOGS = logs_of("geo-5c8f9d-x1", "geo")
+REFUSED = 'ERR cmd/geo/db.go:31 > query failed: not authorized on geo-db to execute command { find: "geo" }'
+
+
+def healthy_geo(
+    geo_logs: str | None = None, more: dict | None = None, geo: dict | None = None
+) -> FakeReadExecutor:
+    """geo and frontend run fine by every object; `geo_logs`: what geo's own logs say."""
+    return cluster(
+        pods=[geo or pod("geo"), pod("frontend")],
+        workloads=[deployment("geo"), deployment("frontend")],
+        services=[service("geo"), service("frontend")],
+        more={**({GEO_LOGS: geo_logs} if geo_logs is not None else {}), **(more or {})},
+    )
+
+
+def test_with_logs_off_the_sweep_reads_no_logs():
+    reads = healthy_geo(logged((40, REFUSED)))
+    report = run_sweep(reads, NS, NOW)
+    assert len(report.reads) == 8 and not [c for c in reads.calls if c.startswith("kubectl logs")]
+    assert report.findings == []
+
+
+def test_errors_logged_now_make_a_workload_that_looks_healthy_a_suspect():
+    # A refused login: every object is fine, and only geo's own logs say what is wrong.
+    report = run_sweep(healthy_geo(logged((90, REFUSED), (40, REFUSED))), NS, NOW, logs=True)
+    assert lines(report) == [
+        "geo: error in its logs now: ERR cmd/geo/db.go:31 > query failed: not authorized on geo-db to "
+        'execute command { find: "geo" } (x2, last 40s ago)'
+    ]
+    assert {"what": "logs", "command": GEO_LOGS, "ok": True, "note": ""} in report.reads
+    [signal] = report.merge(SemanticContext()).kept_signals
+    assert (signal.service, signal.source, signal.name) == ("geo", "log", "log_error")
+
+
+def test_errors_that_stopped_minutes_ago_are_past_and_blame_nothing():
+    restarted_long_ago = pod("geo", restarts=1, last=("Error", 1, 720))
+    reads = healthy_geo(logged((400, REFUSED), (300, REFUSED)), geo=restarted_long_ago)
+    report = run_sweep(reads, NS, NOW, logs=True)
+    assert report.now() == []
+    assert lines(report, now=False) == [  # the cluster's own line first
+        "geo: past only: all pods ready now; 1 restart, last 12m ago; last exit Error (exit 1)",
+        "geo: past only: error in its logs: ERR cmd/geo/db.go:31 > query failed: not authorized on "
+        'geo-db to execute command { find: "geo" } (x2, last 5m ago)',
+    ]
+
+
+def test_a_crash_loop_gives_the_lines_logged_before_the_crash():
+    crashing = pod(
+        "geo", ready=False, waiting=("CrashLoopBackOff", "back-off"), last=("Error", 2, 40), restarts=5
+    )
+    output = logged((45, "INF main.go:30 > Reading config"), (41, "FTL cmd/geo/main.go:40 > no DB_URL"))
+    reads = cluster(
+        pods=[crashing],
+        workloads=[deployment("geo", available=0)],
+        more={logs_of("geo-5c8f9d-x1", "geo", previous=True): output},
+    )
+    report = run_sweep(reads, NS, NOW, logs=True)
+    assert "geo: logged before its last crash: FTL cmd/geo/main.go:40 > no DB_URL (x1)" in lines(report)
+    assert [f.signal for f in report.findings] == ["CrashLoopBackOff", "log_fatal"]
+
+
+def test_a_crash_gives_the_crashed_run_of_the_container_that_crashed_last():
+    geo = pod("geo", ready=False, waiting=("CrashLoopBackOff", "back-off"), last=("Error", 2, 40), restarts=5)
+    proxy = {
+        "name": "proxy",
+        "ready": True,
+        "restartCount": 1,
+        "state": {"running": {}},
+        "lastState": {"terminated": {"reason": "Error", "exitCode": 1, "finishedAt": stamp(200)}},
+    }
+    geo["spec"]["containers"].insert(0, {"name": "proxy", "image": "proxy:1.0"})
+    geo["status"]["containerStatuses"].insert(0, proxy)
+    reads = cluster(pods=[geo], workloads=[deployment("geo", available=0)])
+    run_sweep(reads, NS, NOW, logs=True)
+    assert [c for c in reads.calls if c.startswith("kubectl logs")] == [
+        logs_of("geo-5c8f9d-x1", "geo", previous=True)
+    ]
+
+
+def test_pods_that_never_ran_have_no_logs_to_read():
+    pulling = pod("geo", ready=False, waiting=("ImagePullBackOff", "Back-off pulling image geo:9.9"))
+    waiting = pod("cart", ready=False, phase="Pending", unscheduled="0/2 nodes are available")
+    reads = cluster(pods=[pulling, waiting], workloads=[deployment("geo", available=0), deployment("cart")])
+    run_sweep(reads, NS, NOW, logs=True)
+    assert not [c for c in reads.calls if c.startswith("kubectl logs")]
+
+
+def test_a_log_read_that_fails_is_noted_and_skipped():
+    report = run_sweep(healthy_geo(), NS, NOW, logs=True)  # this fake cluster has no logs to give
+    assert {"what": "logs", "command": GEO_LOGS, "ok": False, "note": "unavailable"} in report.reads
+    assert report.findings == []
+
+
+def test_a_failed_log_reads_note_is_cleaned_too():
+    class TimingOut:
+        """The cluster of healthy_geo(), whose log reads time out on a kubelet's address."""
+
+        def __init__(self) -> None:
+            self.cluster = healthy_geo()
+
+        def run(self, command: str) -> ReadResult:
+            if command.startswith("kubectl logs"):
+                return ReadResult(output="Error from server: dial tcp 10.0.0.9:10250: i/o timeout", ok=False)
+            return self.cluster.run(command)
+
+    report = run_sweep(TimingOut(), NS, NOW, logs=True)
+    note = "Error from server: dial tcp [ip]:10250: i/o timeout"
+    assert {"what": "logs", "command": GEO_LOGS, "ok": False, "note": note} in report.reads
+
+
+def test_a_workloads_line_shows_its_second_error_and_comes_after_the_clusters_own_lines():
+    warmup = "ERR cache warmup error"
+    reads = cluster(
+        pods=[pod("geo", ready=False)],
+        workloads=[deployment("geo", available=0)],
+        more={GEO_LOGS: logged((30, warmup), (20, REFUSED))},
+    )
+    assert lines(run_sweep(reads, NS, NOW, logs=True)) == [
+        "geo: NotReady now: 1/1 pods not ready",
+        "geo: error in its logs now: ERR cmd/geo/db.go:31 > query failed: not authorized on geo-db to "
+        'execute command { find: "geo" } (x1, last 20s ago); also: ERR cache warmup error (x1, last 30s ago)',
+    ]
+
+
+def test_the_workload_whose_errors_started_first_comes_first():
+    # Both log errors now. geo's started first: frontend's are likely what geo's failure did to it.
+    unavailable = "ERR rpc error: code = Unavailable desc = geo"
+    frontend = {logs_of("frontend-5c8f9d-x1", "frontend"): logged((30, unavailable), (5, unavailable))}
+    reads = healthy_geo(logged((300, REFUSED), (10, REFUSED)), frontend)
+    assert [f.component for f in run_sweep(reads, NS, NOW, logs=True).findings] == ["geo", "frontend"]
+
+
+def test_a_fatal_error_comes_before_errors_that_started_earlier():
+    frontend = {logs_of("frontend-5c8f9d-x1", "frontend"): logged((30, "FTL cannot load templates"))}
+    reads = healthy_geo(logged((300, REFUSED), (10, REFUSED)), frontend)
+    found = run_sweep(reads, NS, NOW, logs=True).findings
+    assert [(f.component, f.signal) for f in found] == [("frontend", "log_fatal"), ("geo", "log_error")]
+
+
+def test_the_apps_own_addresses_are_its_services_cluster_ips_and_its_pods_ips():
+    named, headless = service("geo"), service("mongodb-geo")
+    named["spec"]["clusterIP"], headless["spec"]["clusterIP"] = "10.96.0.12", "None"
+    running = sweep._pod({**pod("geo"), "status": {**pod("geo")["status"], "podIP": "10.244.0.7"}}, NOW)
+    assert sweep._ip_names([named, headless], [running]) == {"10.244.0.7": "geo", "10.96.0.12": "geo"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERR failed to connect to mongodb-geo:27017: connection refused",
+        "ERR dial tcp 10.96.0.20:27017: connect: connection refused",  # by the Service's cluster IP
+    ],
+)
+def test_a_callers_log_that_names_a_crashing_database_makes_the_database_the_origin(error):
+    # Both are suspects now; only geo's own error line says which one waits on the other.
+    database = pod(
+        "mongodb-geo",
+        ready=False,
+        waiting=("CrashLoopBackOff", "back-off"),
+        last=("Error", 1, 40),
+        restarts=5,
+    )
+    database_service = service("mongodb-geo")
+    database_service["spec"]["clusterIP"] = "10.96.0.20"
+    reads = cluster(
+        pods=[pod("geo"), database],
+        workloads=[deployment("geo"), deployment("mongodb-geo", available=0)],
+        services=[service("geo"), database_service],
+        more={GEO_LOGS: logged((20, error))},
+    )
+    config = DiagnosisConfig(namespace=NS, sweep=True, sweep_logs=True)
+    report = diagnose_report(SemanticContext(), config=config, reads=reads)
+    roles = {c["service"]: c["role"] for c in report["candidates"]}
+    assert report["candidates"][0]["service"] == "mongodb-geo"
+    assert (roles["mongodb-geo"], roles["geo"]) == ("origin", "upstream")
+    without_logs = diagnose_report(
+        SemanticContext(), config=DiagnosisConfig(namespace=NS, sweep=True), reads=reads
+    )
+    assert without_logs["candidates"][0]["service"] == "mongodb-geo"  # alone, the crash was already enough
+
+
+def test_the_logs_are_off_unless_switched_on_and_need_the_sweep(monkeypatch):
+    assert DiagnosisConfig(sweep=True).sweep_logs is False
+    monkeypatch.setenv(SWEEP_LOGS_SWITCH, "on")
+    assert DiagnosisConfig(sweep=True).sweep_logs is True
+    with pytest.raises(ValueError, match="turn ARGUS_M2_SWEEP on too"):
+        DiagnosisConfig()  # the sweep is off, so the logs would never be read
+    monkeypatch.setenv(SWEEP_LOGS_SWITCH, "yes please")
+    with pytest.raises(ValueError, match="must be on or off"):
+        DiagnosisConfig(sweep=True)
+
+
+def test_with_logs_on_m2_finds_a_fault_only_the_logs_show_and_the_judge_reads_them():
+    reads = healthy_geo(logged((60, REFUSED), (20, REFUSED)))
+    # Without the logs every object looks healthy: M2's top guess points nowhere in particular.
+    blind = DiagnosisConfig(namespace=NS, sweep=True, judge_answer=True)
+    guess = diagnose(SemanticContext(), config=blind, reads=reads).hypotheses[0]
+    assert "Deployment geo " not in guess.root_cause
+    assert not [line for line in guess.evidence if "not authorized" in line]
+    seeing = DiagnosisConfig(namespace=NS, sweep=True, sweep_logs=True, judge_answer=True)
+    top = diagnose(SemanticContext(), config=seeing, reads=reads).hypotheses[0]
+    assert "Deployment geo in namespace hotel: " in top.root_cause
+    assert "not authorized on geo-db" in top.root_cause  # the template quotes the cluster's line
+    assert top.evidence[0].startswith("geo: error in its logs now: ")  # the first line the judge reads

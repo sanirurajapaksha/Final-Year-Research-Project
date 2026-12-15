@@ -21,6 +21,7 @@ PRESET_SWITCH = "ARGUS_M2_PRESET"  # the environment variable that picks the ver
 DEFAULT_PRESET = "ach_rca"
 TRAJECTORY_SWITCH = "ARGUS_M2_TRAJECTORY"  # on: diagnose() logs every step of the loop to a file
 SWEEP_SWITCH = "ARGUS_M2_SWEEP"  # on: diagnose() first reads the namespace and the nodes under it itself
+SWEEP_LOGS_SWITCH = "ARGUS_M2_SWEEP_LOGS"  # on: the sweep also reads the errors in each workload's logs
 JUDGE_ANSWER_SWITCH = "ARGUS_M2_JUDGE_ANSWER"  # on: the top hypothesis is stated as an RCA judge checks it
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
@@ -84,10 +85,15 @@ class DiagnosisConfig:
     # ARGUS_M2_TRAJECTORY (off unless set). Logging only: it never changes the diagnosis, so it is not
     # compared.
     trajectory: bool | None = field(default=None, compare=False)
-    # Before drafting, read the namespace's pods, workloads, services and events (four reads) and add
-    # what is wrong to M1's context, so M2 has facts even when M1 sends none. None reads ARGUS_M2_SWEEP
-    # (off unless set). Every version of M2 gets the same sweep, so it is not a preset flag.
+    # Before drafting, read the namespace and the nodes, volumes and network policies under it (eight
+    # reads, loop/sweep.py) and add what is wrong to M1's context, so M2 has facts even when M1 sends
+    # none. None reads ARGUS_M2_SWEEP (off unless set). Every version of M2 gets the same sweep, so it is
+    # not a preset flag.
     sweep: bool | None = None
+    # With the sweep, also read each workload's logs and add their errors, cleaned of secrets and IPs
+    # (loop/logs.py). A separate switch because SREGym's run log keeps every read's raw output. None reads
+    # ARGUS_M2_SWEEP_LOGS (off unless set). On without the sweep stops the run. Not a preset flag.
+    sweep_logs: bool | None = None
     # State the top hypothesis the way an RCA judge checks it (loop/answer.py): the kind, name and
     # namespace of the origin, what is wrong with its exact values, and its effect without naming other
     # components. It replaces the report. None reads ARGUS_M2_JUDGE_ANSWER (off unless set). It changes
@@ -108,6 +114,10 @@ class DiagnosisConfig:
             object.__setattr__(self, "trajectory", _switch_on(TRAJECTORY_SWITCH))
         if self.sweep is None:
             object.__setattr__(self, "sweep", _switch_on(SWEEP_SWITCH))
+        if self.sweep_logs is None:
+            object.__setattr__(self, "sweep_logs", _switch_on(SWEEP_LOGS_SWITCH))
+        if self.sweep_logs and not self.sweep:  # the logs are read by the sweep: alone they'd be lost
+            raise ValueError(f"{SWEEP_LOGS_SWITCH} reads logs during the sweep: turn {SWEEP_SWITCH} on too")
         if self.judge_answer is None:
             object.__setattr__(self, "judge_answer", _switch_on(JUDGE_ANSWER_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
