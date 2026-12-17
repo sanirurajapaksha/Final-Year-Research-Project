@@ -25,7 +25,8 @@ Z3's raw answer and the decision are separate fields.
 from typing import Any
 
 from argus.common.timing import stage_timer
-from argus.safety.command import parser, prefilter
+from argus.contracts.safety import Verdict
+from argus.safety.command import prefilter
 
 
 def verify(command: str, kubecontext: str) -> Verdict:
@@ -38,9 +39,11 @@ def verify(command: str, kubecontext: str) -> Verdict:
     if rejection is not None:
         return _block(command, f"pre-filter: {rejection}", "prefilter", timings)
 
-    parsed_command = parser.parse(command)
-
-
+    # Steps 1-3 (effects on the copy, rules, Z3) are not wired in yet, so every command
+    # that passes the pre-filter is blocked (fail-closed).
+    return _block(
+        command, "fail-closed: the steps after the pre-filter are not built yet", "effects", timings
+    )
 
 
 def _block(command: str, reason: str, stage: str, timings: dict[str, float]) -> Verdict:

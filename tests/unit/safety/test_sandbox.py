@@ -17,6 +17,7 @@ REQUEST = {
 }
 
 
+@pytest.mark.xfail(strict=True, reason="compiler.solve is not built yet (M3 plan v5 step 2)")
 def test_round_trip_returns_the_raw_result():
     outcome = sandbox.run(REQUEST, timeout_s=30, memory_mb=512)
     assert outcome.error is None
