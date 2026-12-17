@@ -22,28 +22,30 @@ Any step can stop the command early: the decision is then BLOCK, and `stage` nam
 Z3's raw answer and the decision are separate fields.
 """
 
-from dataclasses import dataclass, field
 from typing import Any
 
-
-@dataclass
-class Verdict:
-    """M3's answer for one command."""
-
-    command: str
-    decision: str  # "APPROVE" or "BLOCK"
-    reason: str
-    stage: str  # the step that decided: "prefilter", "parse", "formulation", "extract" or "solver"
-    z3_result: str | None = None  # "sat", "unsat" or "unknown"; None if Z3 wasn't reached
-    violated_invariants: list[str] = field(default_factory=list)
-    counterexample: dict[str, Any] | None = None
-    formula: dict[str, Any] | None = None  # what Z3 was asked, as text
-    timings_ms: dict[str, float] = field(default_factory=dict)  # milliseconds per step
+from argus.common.timing import stage_timer
+from argus.safety.command import parser, prefilter
 
 
-def verify(command: str, state: dict[str, Any], timeout_s: float = 5.0, memory_mb: int = 512) -> Verdict:
+def verify(command: str, kubecontext: str) -> Verdict:
     """Check one write command against the cluster state and return the verdict."""
-    raise NotImplementedError
+    timings: dict[str, float] = {}
+
+    # Step 0: the pre-filter. A rejected command stops here.
+    with stage_timer(timings, "prefilter"):
+        rejection = prefilter.check(command)
+    if rejection is not None:
+        return _block(command, f"pre-filter: {rejection}", "prefilter", timings)
+
+    parsed_command = parser.parse(command)
+
+
+
+
+def _block(command: str, reason: str, stage: str, timings: dict[str, float]) -> Verdict:
+    """A BLOCK verdict from a step that stopped the command before Z3 answered."""
+    return Verdict(command=command, decision="BLOCK", reason=reason, stage=stage, timings_ms=timings)
 
 
 def decision_for(z3_result: str | None) -> str:

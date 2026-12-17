@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from argus.safety import sandbox
+from argus.safety.solver import sandbox
 
 REQUEST = {
     "action": {
