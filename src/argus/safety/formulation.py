@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from argus.safety import parser
+from argus.safety.command import parser
 
 LLM_TIMEOUT_S = 20.0
 

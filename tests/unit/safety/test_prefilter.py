@@ -1,6 +1,6 @@
 import pytest
 
-from argus.safety.prefilter import check, tokenize
+from argus.safety.command.prefilter import check, tokenize
 
 
 @pytest.mark.parametrize(
@@ -10,6 +10,10 @@ from argus.safety.prefilter import check, tokenize
         "kubectl -n hr scale deploy geo --replicas=2",
         'kubectl patch deploy geo -n hr -p \'{"spec":{"replicas":2}}\'',
         "kubectl annotate deploy geo -n hr note='a;b|c'",
+        # plans/M3_flow.md §3.2: these go on to the parser
+        "kubectl edit deploy geo -n hr",
+        "kubectl wait deploy/geo --for=condition=Available -n hr",
+        "kubectl cp geo-1:/tmp/log.txt log.txt -n hr",
     ],
 )
 def test_plain_kubectl_commands_pass(command):
@@ -34,8 +38,11 @@ def test_plain_kubectl_commands_pass(command):
         ("kubectl scale deploy geo --replicas=2\nkubectl delete ns hr", "multi-line"),
         ("kubectl scale deploy geo --replicas=2 -n 'hr", "unbalanced quotes"),
         ("kubectl exec geo -n hr -- rm -rf /data", "kubectl exec"),
-        ("kubectl edit deploy geo -n hr", "kubectl edit"),
-        ("kubectl port-forward svc/geo 8080:80", "kubectl port-forward"),
+        ("kubectl debug geo-1 -n hr --image=busybox", "kubectl debug"),
+        ("kubectl attach geo-1 -n hr", "kubectl attach"),
+        ("kubectl port-forward svc/geo 8080:80", "policy: kubectl port-forward"),
+        ("kubectl proxy", "policy: kubectl proxy"),
+        ("kubectl config use-context prod", "policy: kubectl config"),
         ("kubectl run debug --image=busybox -it", "interactive flag '-it'"),
         ("kubectl run debug --image=busybox --stdin", "interactive flag '--stdin'"),
         ("kubectl apply -f -", "stdin"),
