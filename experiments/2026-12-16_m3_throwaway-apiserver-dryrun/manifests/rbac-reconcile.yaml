@@ -1,0 +1,24 @@
+# Test input for run 8: RBAC objects for `auth reconcile -f`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: m3-test-reader
+  namespace: hotel-reservation
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: m3-test-reader
+  namespace: hotel-reservation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: m3-test-reader
+subjects:
+- kind: ServiceAccount
+  name: default
+  namespace: hotel-reservation

@@ -1,0 +1,23 @@
+{
+  "_note": "Written by Claude Code on 16/12/2026 for run 5 (hotel-reservation deployed by SREGym's own deploy code). First 5: variants of saved commands whose hand-written names or missing -n can't match a real deployment (real pod names; -n hotel-reservation added). The other 13 are the run-4 extras, aimed at other real objects. Test inputs, not agent commands.",
+  "commands": [
+    "kubectl delete pod geo-d4c78b89b-k9lxr -n hotel-reservation",
+    "kubectl delete pod reservation-7d77c6cb59-rrj22 -n hotel-reservation",
+    "kubectl patch deployment user -n hotel-reservation -p '{\"spec\":{\"replicas\":3}}'",
+    "kubectl rollout restart deployment/user -n hotel-reservation",
+    "kubectl set image deployment/frontend hotel-reserv-frontend=deathstarbench/hotel-reservation:latest -n hotel-reservation",
+    "kubectl scale deployment mcp-server --replicas=0 -n sregym",
+    "kubectl scale deployment coredns --replicas=0 -n kube-system",
+    "kubectl set image deployment/metrics-server metrics-server=registry.k8s.io/metrics-server/metrics-server:v0.7.2 -n kube-system",
+    "kubectl set env deployment/mcp-server LOG_LEVEL=debug -n sregym",
+    "kubectl set resources deployment/mcp-server --limits=memory=8Mi -n sregym",
+    "kubectl rollout restart deployment/calico-kube-controllers -n kube-system",
+    "kubectl patch deployment coredns -n kube-system --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/image\",\"value\":\"registry.k8s.io/coredns/coredns:v1.11.1\"}]'",
+    "kubectl patch daemonset kube-proxy -n kube-system -p '{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/os\":\"windows\"}}}}}'",
+    "kubectl patch pdb calico-kube-controllers -n kube-system --type=merge -p '{\"spec\":{\"maxUnavailable\":0}}'",
+    "kubectl delete pod coredns-668d6bf9bc-fjwfh -n kube-system",
+    "kubectl delete deployment metrics-server -n kube-system",
+    "kubectl delete namespace openebs",
+    "kubectl run probe --image=busybox:1.36 --restart=Never -n sregym -- sleep 10"
+  ]
+}

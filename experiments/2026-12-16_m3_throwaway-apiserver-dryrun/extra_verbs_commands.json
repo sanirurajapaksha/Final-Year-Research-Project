@@ -1,0 +1,28 @@
+{
+  "_note": "Written by Claude Code on 16/12/2026 for run 7: verbs not tested in runs 1-6, aimed at real objects in the healthy hotel-reservation snapshot. -f paths are relative to this experiment folder. Test inputs, not agent commands.",
+  "commands": [
+    "kubectl label deployment frontend -n hotel-reservation tier=web",
+    "kubectl label pod geo-d4c78b89b-k9lxr -n hotel-reservation io.kompose.service=quarantine --overwrite",
+    "kubectl label pods --all -n hotel-reservation canary=true",
+    "kubectl label deployment geo -n hotel-reservation io.kompose.service-",
+    "kubectl annotate deployment geo -n hotel-reservation m3.example/note=checked",
+    "kubectl apply -f manifests/configmap-new.yaml",
+    "kubectl apply -f manifests/rate-replicas3.yaml",
+    "kubectl apply -f manifests/multi.yaml",
+    "kubectl create -f manifests/configmap-new.yaml",
+    "kubectl create configmap m3-literal -n hotel-reservation --from-literal=mode=test",
+    "kubectl replace -f manifests/search-replace.yaml",
+    "kubectl delete -f manifests/geo-service-ref.yaml",
+    "kubectl delete pods -l io.kompose.service=geo -n hotel-reservation",
+    "kubectl cordon kind-worker2",
+    "kubectl drain kind-worker3 --ignore-daemonsets --delete-emptydir-data",
+    "kubectl taint nodes kind-worker dedicated=m3:NoSchedule",
+    "kubectl rollout undo deployment/mongodb-geo -n hotel-reservation",
+    "kubectl rollout pause deployment/geo -n hotel-reservation",
+    "kubectl expose deployment frontend -n hotel-reservation --name=frontend-ext --port=80 --target-port=5000 --type=NodePort",
+    "kubectl autoscale deployment geo -n hotel-reservation --min=1 --max=3 --cpu-percent=80",
+    "kubectl set selector service geo -n hotel-reservation io.kompose.service=nothing",
+    "kubectl set serviceaccount deployment geo default -n hotel-reservation",
+    "kubectl exec geo-d4c78b89b-k9lxr -n hotel-reservation -- rm -rf /tmp/data"
+  ]
+}

@@ -1,0 +1,1001 @@
+{
+  "C": {
+    "context": "kind-kind",
+    "namespace": "default",
+    "snapshot_objects": 603,
+    "snapshot_read_ms": 106350,
+    "copy_objects": 600,
+    "state_list_ms": 1528,
+    "unread": {},
+    "served_by_pods": [],
+    "load_errors": [
+      "APIService /v1beta1.metrics.k8s.io: not copied, it is served by a pod"
+    ],
+    "incomplete_kinds": [
+      "APIService"
+    ],
+    "results": [
+      {
+        "command": "kubectl delete pvc geo-pvc -n hotel-reservation",
+        "effects": [
+          {
+            "object": "PersistentVolumeClaim hotel-reservation/geo-pvc",
+            "action": "deleted"
+          }
+        ],
+        "note": "",
+        "summary": [
+          "deleted PersistentVolumeClaim hotel-reservation/geo-pvc"
+        ],
+        "ms": 197
+      },
+      {
+        "command": "kubectl delete deployment geo -n hotel-reservation",
+        "effects": [
+          {
+            "object": "Deployment hotel-reservation/geo",
+            "action": "deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/geo-d4c78b89b",
+            "action": "deleted",
+            "because": "its owner Deployment hotel-reservation/geo is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/geo-d4c78b89b-k9lxr",
+            "action": "deleted",
+            "because": "its owner ReplicaSet hotel-reservation/geo-d4c78b89b is deleted"
+          }
+        ],
+        "note": "",
+        "summary": [
+          "deleted Deployment hotel-reservation/geo",
+          "deleted Pod hotel-reservation/geo-d4c78b89b-k9lxr",
+          "deleted ReplicaSet hotel-reservation/geo-d4c78b89b"
+        ],
+        "ms": 201
+      },
+      {
+        "command": "kubectl delete namespace hotel-reservation",
+        "effects": [
+          {
+            "object": "Namespace /hotel-reservation",
+            "action": "deleted"
+          },
+          {
+            "object": "ConfigMap hotel-reservation/failure-admin-geo",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ConfigMap hotel-reservation/failure-admin-rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ConfigMap hotel-reservation/kube-root-ca.crt",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ConfigMap hotel-reservation/mongo-geo-script",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ConfigMap hotel-reservation/mongo-rate-script",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/consul",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/frontend",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/geo",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/jaeger-out",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/memcached-profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/memcached-rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/memcached-reserve",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/mongodb-geo",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/mongodb-profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/mongodb-rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/mongodb-recommendation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/mongodb-reservation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/mongodb-user",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/recommendation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/reservation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/search",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Endpoints hotel-reservation/user",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "PersistentVolumeClaim hotel-reservation/geo-pvc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "PersistentVolumeClaim hotel-reservation/profile-pvc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "PersistentVolumeClaim hotel-reservation/rate-pvc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "PersistentVolumeClaim hotel-reservation/recommendation-pvc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "PersistentVolumeClaim hotel-reservation/reservation-pvc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "PersistentVolumeClaim hotel-reservation/user-pvc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/consul-5c767d7459-qddwr",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/frontend-68745cb99c-djbmj",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/geo-d4c78b89b-k9lxr",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/jaeger-67445b6dd6-k59dc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/memcached-profile-679775b4d4-vmm8s",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/memcached-rate-5b59cb5d9d-54vvk",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/memcached-reserve-6c889f84d4-2snnt",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/mongodb-geo-5ff578bcb8-b8kzs",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/mongodb-profile-758cb77f9f-gczcn",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/mongodb-rate-56cc8659c9-f4hwc",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/mongodb-recommendation-55699465f7-rx4kq",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/mongodb-reservation-5994859869-x2dtm",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/mongodb-user-969c6c449-8h4cm",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/profile-7f5f54c8-trwc6",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/rate-65d6967c95-wllcp",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/recommendation-86cf75495d-lbgdf",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/reservation-7d77c6cb59-rrj22",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/search-567bb6c4b8-df5rh",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Pod hotel-reservation/user-5ccf6db68f-rbcwv",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ServiceAccount hotel-reservation/default",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/consul",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/frontend",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/geo",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/jaeger",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/jaeger-agent",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/jaeger-collector",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/jaeger-out",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/jaeger-query",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/memcached-profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/memcached-rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/memcached-reserve",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/mongodb-geo",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/mongodb-profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/mongodb-rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/mongodb-recommendation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/mongodb-reservation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/mongodb-user",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/recommendation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/reservation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/search",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Service hotel-reservation/user",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/consul",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/frontend",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/geo",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/jaeger",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/memcached-profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/memcached-rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/memcached-reserve",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/mongodb-geo",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/mongodb-profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/mongodb-rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/mongodb-recommendation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/mongodb-reservation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/mongodb-user",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/profile",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/rate",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/recommendation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/reservation",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/search",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "Deployment hotel-reservation/user",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/consul-5c767d7459",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/frontend-68745cb99c",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/geo-d4c78b89b",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/jaeger-67445b6dd6",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/memcached-profile-679775b4d4",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/memcached-rate-5b59cb5d9d",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/memcached-reserve-6c889f84d4",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-geo-5ff578bcb8",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-geo-78487c9767",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-profile-758cb77f9f",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-rate-56cc8659c9",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-rate-6747cb74bf",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-recommendation-55699465f7",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-reservation-5994859869",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/mongodb-user-969c6c449",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/profile-7f5f54c8",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/rate-65d6967c95",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/recommendation-86cf75495d",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/reservation-7d77c6cb59",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/search-567bb6c4b8",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "ReplicaSet hotel-reservation/user-5ccf6db68f",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/consul-8rbn7",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/frontend-28lg4",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/geo-j6z76",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/jaeger-out-x2f87",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/memcached-profile-s4cbg",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/memcached-rate-zzgzn",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/memcached-reserve-9lk2x",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/mongodb-geo-vqn6p",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/mongodb-profile-d7t4r",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/mongodb-rate-5g78n",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/mongodb-recommendation-g2gn4",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/mongodb-reservation-vshzx",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/mongodb-user-8gtp6",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/profile-xhs75",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/rate-kvmmp",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/recommendation-d6bd4",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/reservation-5kvvn",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/search-9jhfh",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          },
+          {
+            "object": "EndpointSlice hotel-reservation/user-dd7lw",
+            "action": "deleted",
+            "because": "its namespace hotel-reservation is deleted"
+          }
+        ],
+        "note": "",
+        "summary": [
+          "deleted ConfigMap hotel-reservation/failure-admin-geo",
+          "deleted ConfigMap hotel-reservation/failure-admin-rate",
+          "deleted ConfigMap hotel-reservation/kube-root-ca.crt",
+          "deleted ConfigMap hotel-reservation/mongo-geo-script",
+          "deleted ConfigMap hotel-reservation/mongo-rate-script",
+          "deleted Deployment hotel-reservation/consul",
+          "deleted Deployment hotel-reservation/frontend",
+          "deleted Deployment hotel-reservation/geo",
+          "deleted Deployment hotel-reservation/jaeger",
+          "deleted Deployment hotel-reservation/memcached-profile",
+          "deleted Deployment hotel-reservation/memcached-rate",
+          "deleted Deployment hotel-reservation/memcached-reserve",
+          "deleted Deployment hotel-reservation/mongodb-geo",
+          "deleted Deployment hotel-reservation/mongodb-profile",
+          "deleted Deployment hotel-reservation/mongodb-rate",
+          "deleted Deployment hotel-reservation/mongodb-recommendation",
+          "deleted Deployment hotel-reservation/mongodb-reservation",
+          "deleted Deployment hotel-reservation/mongodb-user",
+          "deleted Deployment hotel-reservation/profile",
+          "deleted Deployment hotel-reservation/rate",
+          "deleted Deployment hotel-reservation/recommendation",
+          "deleted Deployment hotel-reservation/reservation",
+          "deleted Deployment hotel-reservation/search",
+          "deleted Deployment hotel-reservation/user",
+          "deleted EndpointSlice hotel-reservation/consul-8rbn7",
+          "deleted EndpointSlice hotel-reservation/frontend-28lg4",
+          "deleted EndpointSlice hotel-reservation/geo-j6z76",
+          "deleted EndpointSlice hotel-reservation/jaeger-out-x2f87",
+          "deleted EndpointSlice hotel-reservation/memcached-profile-s4cbg",
+          "deleted EndpointSlice hotel-reservation/memcached-rate-zzgzn",
+          "deleted EndpointSlice hotel-reservation/memcached-reserve-9lk2x",
+          "deleted EndpointSlice hotel-reservation/mongodb-geo-vqn6p",
+          "deleted EndpointSlice hotel-reservation/mongodb-profile-d7t4r",
+          "deleted EndpointSlice hotel-reservation/mongodb-rate-5g78n",
+          "deleted EndpointSlice hotel-reservation/mongodb-recommendation-g2gn4",
+          "deleted EndpointSlice hotel-reservation/mongodb-reservation-vshzx",
+          "deleted EndpointSlice hotel-reservation/mongodb-user-8gtp6",
+          "deleted EndpointSlice hotel-reservation/profile-xhs75",
+          "deleted EndpointSlice hotel-reservation/rate-kvmmp",
+          "deleted EndpointSlice hotel-reservation/recommendation-d6bd4",
+          "deleted EndpointSlice hotel-reservation/reservation-5kvvn",
+          "deleted EndpointSlice hotel-reservation/search-9jhfh",
+          "deleted EndpointSlice hotel-reservation/user-dd7lw",
+          "deleted Endpoints hotel-reservation/consul",
+          "deleted Endpoints hotel-reservation/frontend",
+          "deleted Endpoints hotel-reservation/geo",
+          "deleted Endpoints hotel-reservation/jaeger-out",
+          "deleted Endpoints hotel-reservation/memcached-profile",
+          "deleted Endpoints hotel-reservation/memcached-rate",
+          "deleted Endpoints hotel-reservation/memcached-reserve",
+          "deleted Endpoints hotel-reservation/mongodb-geo",
+          "deleted Endpoints hotel-reservation/mongodb-profile",
+          "deleted Endpoints hotel-reservation/mongodb-rate",
+          "deleted Endpoints hotel-reservation/mongodb-recommendation",
+          "deleted Endpoints hotel-reservation/mongodb-reservation",
+          "deleted Endpoints hotel-reservation/mongodb-user",
+          "deleted Endpoints hotel-reservation/profile",
+          "deleted Endpoints hotel-reservation/rate",
+          "deleted Endpoints hotel-reservation/recommendation",
+          "deleted Endpoints hotel-reservation/reservation",
+          "deleted Endpoints hotel-reservation/search",
+          "deleted Endpoints hotel-reservation/user",
+          "deleted Namespace /hotel-reservation",
+          "deleted PersistentVolumeClaim hotel-reservation/geo-pvc",
+          "deleted PersistentVolumeClaim hotel-reservation/profile-pvc",
+          "deleted PersistentVolumeClaim hotel-reservation/rate-pvc",
+          "deleted PersistentVolumeClaim hotel-reservation/recommendation-pvc",
+          "deleted PersistentVolumeClaim hotel-reservation/reservation-pvc",
+          "deleted PersistentVolumeClaim hotel-reservation/user-pvc",
+          "deleted Pod hotel-reservation/consul-5c767d7459-qddwr",
+          "deleted Pod hotel-reservation/frontend-68745cb99c-djbmj",
+          "deleted Pod hotel-reservation/geo-d4c78b89b-k9lxr",
+          "deleted Pod hotel-reservation/jaeger-67445b6dd6-k59dc",
+          "deleted Pod hotel-reservation/memcached-profile-679775b4d4-vmm8s",
+          "deleted Pod hotel-reservation/memcached-rate-5b59cb5d9d-54vvk",
+          "deleted Pod hotel-reservation/memcached-reserve-6c889f84d4-2snnt",
+          "deleted Pod hotel-reservation/mongodb-geo-5ff578bcb8-b8kzs",
+          "deleted Pod hotel-reservation/mongodb-profile-758cb77f9f-gczcn",
+          "deleted Pod hotel-reservation/mongodb-rate-56cc8659c9-f4hwc",
+          "deleted Pod hotel-reservation/mongodb-recommendation-55699465f7-rx4kq",
+          "deleted Pod hotel-reservation/mongodb-reservation-5994859869-x2dtm",
+          "deleted Pod hotel-reservation/mongodb-user-969c6c449-8h4cm",
+          "deleted Pod hotel-reservation/profile-7f5f54c8-trwc6",
+          "deleted Pod hotel-reservation/rate-65d6967c95-wllcp",
+          "deleted Pod hotel-reservation/recommendation-86cf75495d-lbgdf",
+          "deleted Pod hotel-reservation/reservation-7d77c6cb59-rrj22",
+          "deleted Pod hotel-reservation/search-567bb6c4b8-df5rh",
+          "deleted Pod hotel-reservation/user-5ccf6db68f-rbcwv",
+          "deleted ReplicaSet hotel-reservation/consul-5c767d7459",
+          "deleted ReplicaSet hotel-reservation/frontend-68745cb99c",
+          "deleted ReplicaSet hotel-reservation/geo-d4c78b89b",
+          "deleted ReplicaSet hotel-reservation/jaeger-67445b6dd6",
+          "deleted ReplicaSet hotel-reservation/memcached-profile-679775b4d4",
+          "deleted ReplicaSet hotel-reservation/memcached-rate-5b59cb5d9d",
+          "deleted ReplicaSet hotel-reservation/memcached-reserve-6c889f84d4",
+          "deleted ReplicaSet hotel-reservation/mongodb-geo-5ff578bcb8",
+          "deleted ReplicaSet hotel-reservation/mongodb-geo-78487c9767",
+          "deleted ReplicaSet hotel-reservation/mongodb-profile-758cb77f9f",
+          "deleted ReplicaSet hotel-reservation/mongodb-rate-56cc8659c9",
+          "deleted ReplicaSet hotel-reservation/mongodb-rate-6747cb74bf",
+          "deleted ReplicaSet hotel-reservation/mongodb-recommendation-55699465f7",
+          "deleted ReplicaSet hotel-reservation/mongodb-reservation-5994859869",
+          "deleted ReplicaSet hotel-reservation/mongodb-user-969c6c449",
+          "deleted ReplicaSet hotel-reservation/profile-7f5f54c8",
+          "deleted ReplicaSet hotel-reservation/rate-65d6967c95",
+          "deleted ReplicaSet hotel-reservation/recommendation-86cf75495d",
+          "deleted ReplicaSet hotel-reservation/reservation-7d77c6cb59",
+          "deleted ReplicaSet hotel-reservation/search-567bb6c4b8",
+          "deleted ReplicaSet hotel-reservation/user-5ccf6db68f",
+          "deleted Service hotel-reservation/consul",
+          "deleted Service hotel-reservation/frontend",
+          "deleted Service hotel-reservation/geo",
+          "deleted Service hotel-reservation/jaeger",
+          "deleted Service hotel-reservation/jaeger-agent",
+          "deleted Service hotel-reservation/jaeger-collector",
+          "deleted Service hotel-reservation/jaeger-out",
+          "deleted Service hotel-reservation/jaeger-query",
+          "deleted Service hotel-reservation/memcached-profile",
+          "deleted Service hotel-reservation/memcached-rate",
+          "deleted Service hotel-reservation/memcached-reserve",
+          "deleted Service hotel-reservation/mongodb-geo",
+          "deleted Service hotel-reservation/mongodb-profile",
+          "deleted Service hotel-reservation/mongodb-rate",
+          "deleted Service hotel-reservation/mongodb-recommendation",
+          "deleted Service hotel-reservation/mongodb-reservation",
+          "deleted Service hotel-reservation/mongodb-user",
+          "deleted Service hotel-reservation/profile",
+          "deleted Service hotel-reservation/rate",
+          "deleted Service hotel-reservation/recommendation",
+          "deleted Service hotel-reservation/reservation",
+          "deleted Service hotel-reservation/search",
+          "deleted Service hotel-reservation/user",
+          "deleted ServiceAccount hotel-reservation/default"
+        ],
+        "ms": 201
+      },
+      {
+        "command": "kubectl scale deployment geo --replicas=0 -n hotel-reservation",
+        "effects": [
+          {
+            "object": "Deployment hotel-reservation/geo",
+            "action": "changed",
+            "changes": [
+              {
+                "field": "spec.replicas",
+                "before": 1,
+                "after": 0
+              }
+            ]
+          }
+        ],
+        "note": "",
+        "summary": [
+          "changed Deployment hotel-reservation/geo spec.replicas"
+        ],
+        "ms": 4240
+      },
+      {
+        "command": "kubectl rollout restart deployment/geo -n hotel-reservation",
+        "effects": [
+          {
+            "object": "Deployment hotel-reservation/geo",
+            "action": "changed",
+            "changes": [
+              {
+                "field": "spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt",
+                "before": "(none)",
+                "after": "2026-12-17T17:57:21+05:30"
+              }
+            ]
+          }
+        ],
+        "note": "",
+        "summary": [
+          "changed Deployment hotel-reservation/geo spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"
+        ],
+        "ms": 3985
+      },
+      {
+        "command": "kubectl drain kind-worker3 --ignore-daemonsets --delete-emptydir-data",
+        "effects": [
+          {
+            "object": "Node /kind-worker3",
+            "action": "changed",
+            "changes": [
+              {
+                "field": "spec.unschedulable",
+                "before": "(none)",
+                "after": true
+              }
+            ]
+          },
+          {
+            "object": "Pod hotel-reservation/frontend-68745cb99c-djbmj",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          },
+          {
+            "object": "Pod hotel-reservation/geo-d4c78b89b-k9lxr",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          },
+          {
+            "object": "Pod hotel-reservation/memcached-rate-5b59cb5d9d-54vvk",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          },
+          {
+            "object": "Pod hotel-reservation/mongodb-recommendation-55699465f7-rx4kq",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          },
+          {
+            "object": "Pod hotel-reservation/profile-7f5f54c8-trwc6",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          },
+          {
+            "object": "Pod hotel-reservation/user-5ccf6db68f-rbcwv",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          },
+          {
+            "object": "Pod openebs/openebs-localpv-provisioner-585d658ff9-84m49",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          },
+          {
+            "object": "Pod openebs/openebs-ndm-operator-5849bb84b8-b2fwb",
+            "action": "deleted",
+            "because": "it is marked for deletion"
+          }
+        ],
+        "note": "kubectl was still running after 20 s: the rest waits for a controller or a node",
+        "summary": [
+          "changed Node /kind-worker3 spec.unschedulable",
+          "deleted Pod hotel-reservation/frontend-68745cb99c-djbmj",
+          "deleted Pod hotel-reservation/geo-d4c78b89b-k9lxr",
+          "deleted Pod hotel-reservation/memcached-rate-5b59cb5d9d-54vvk",
+          "deleted Pod hotel-reservation/mongodb-recommendation-55699465f7-rx4kq",
+          "deleted Pod hotel-reservation/profile-7f5f54c8-trwc6",
+          "deleted Pod hotel-reservation/user-5ccf6db68f-rbcwv",
+          "deleted Pod openebs/openebs-localpv-provisioner-585d658ff9-84m49",
+          "deleted Pod openebs/openebs-ndm-operator-5849bb84b8-b2fwb"
+        ],
+        "ms": 27304
+      },
+      {
+        "command": "kubectl delete pod nope -n hotel-reservation",
+        "effects": [],
+        "note": "the API server refused it: Error from server (NotFound): pods \"nope\" not found",
+        "summary": [],
+        "ms": 1462
+      },
+      {
+        "command": "kubectl create deployment geo --image=nginx:1.27 -n hotel-reservation",
+        "effects": [],
+        "note": "the API server refused it: error: failed to create deployment: deployments.apps \"geo\" already exists",
+        "summary": [],
+        "ms": 1465
+      },
+      {
+        "command": "kubectl delete apiservice v1beta1.metrics.k8s.io",
+        "blocked": "CannotTell: the copy doesn't hold every APIService, so 'not found' proves nothing",
+        "ms": 1498
+      },
+      {
+        "command": "kubectl delete namespace kube-system",
+        "blocked": "CannotTell: the copy answered HTTP 403, which the real cluster might not: Error from server (Forbidden): namespaces \"kube-system\" is forbidden: this namespace may not be deleted",
+        "ms": 1901
+      }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+# Test input for run 7: a partial Deployment for `apply -f` (replicas 1 -> 3, other fields left out).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rate
+  namespace: hotel-reservation
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      io.kompose.service: rate
+  template:
+    metadata:
+      labels:
+        io.kompose.service: rate
+    spec:
+      containers:
+      - name: hotel-reserv-rate
+        image: ghcr.io/sregym/hotel-reservation:sha-d2c036bc3d1138f5a0bdaffd3d87f37522c3461a@sha256:1c685e1c4c304f327952397b3a99c54dadb086607774d71f222b200ec0d2e65e

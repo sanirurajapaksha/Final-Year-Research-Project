@@ -1,0 +1,39 @@
+{
+  "_note": "Written by Claude Code on 16/12/2026 for run 8: the 27 cluster-changing kubectl commands not tested in runs 1-7, plus one refusal (create an object that exists) and one no-op control (uncordon a schedulable node). 'setup' runs for real on the copy before the test, so uncordon, rollout resume and certificate approve/deny have something to act on; the healthy cluster has no cordoned node, paused deployment or pending CSR. Fake test values only. The TLS files live outside the repo (WSL /root/m3-throwaway-apiserver/test-tls). Test inputs, not agent commands.",
+  "setup": [
+    "kubectl cordon kind-worker3",
+    "kubectl rollout pause deployment/geo -n hotel-reservation",
+    "kubectl create -f manifests/csr-test.yaml"
+  ],
+  "commands": [
+    "kubectl create clusterrole m3-test-pod-reader --verb=get,list --resource=pods",
+    "kubectl create clusterrolebinding m3-test-crb --clusterrole=view --serviceaccount=hotel-reservation:default",
+    "kubectl create cronjob m3-test-cron --image=busybox:1.36 --schedule='*/5 * * * *' -n hotel-reservation -- echo hi",
+    "kubectl create deployment m3-test-web --image=nginx:1.27 --replicas=2 -n hotel-reservation",
+    "kubectl create ingress m3-test-ing --rule='hotel.example/=frontend:5000' -n hotel-reservation",
+    "kubectl create job m3-test-job --image=busybox:1.36 -n hotel-reservation -- echo hi",
+    "kubectl create namespace m3-test-ns",
+    "kubectl create poddisruptionbudget m3-test-pdb --selector=io.kompose.service=geo --min-available=1 -n hotel-reservation",
+    "kubectl create priorityclass m3-test-high --value=1000000",
+    "kubectl create quota m3-test-quota --hard=pods=5 -n hotel-reservation",
+    "kubectl create role m3-test-role --verb=get --resource=pods -n hotel-reservation",
+    "kubectl create rolebinding m3-test-rb --role=m3-test-role --serviceaccount=hotel-reservation:default -n hotel-reservation",
+    "kubectl create secret docker-registry m3-test-reg --docker-server=registry.example --docker-username=m3test --docker-password=m3-test-value -n hotel-reservation",
+    "kubectl create secret generic m3-test-secret --from-literal=key=m3-test-value -n hotel-reservation",
+    "kubectl create secret tls m3-test-tls --cert=/root/m3-throwaway-apiserver/test-tls/tls.crt --key=/root/m3-throwaway-apiserver/test-tls/tls.key -n hotel-reservation",
+    "kubectl create service clusterip m3-test-cip --tcp=8080:5000 -n hotel-reservation",
+    "kubectl create service externalname m3-test-ext --external-name=example.org -n hotel-reservation",
+    "kubectl create service loadbalancer m3-test-lb --tcp=80:5000 -n hotel-reservation",
+    "kubectl create service nodeport m3-test-np --tcp=80:5000 -n hotel-reservation",
+    "kubectl create serviceaccount m3-test-sa -n hotel-reservation",
+    "kubectl create deployment geo --image=nginx:1.27 -n hotel-reservation",
+    "kubectl apply set-last-applied -f manifests/rate-replicas3.yaml",
+    "kubectl auth reconcile -f manifests/rbac-reconcile.yaml",
+    "kubectl set subject clusterrolebinding system:basic-user --serviceaccount=hotel-reservation:default",
+    "kubectl uncordon kind-worker3",
+    "kubectl uncordon kind-worker",
+    "kubectl rollout resume deployment/geo -n hotel-reservation",
+    "kubectl certificate approve m3-test-csr-a",
+    "kubectl certificate deny m3-test-csr-b"
+  ]
+}

@@ -1,0 +1,1407 @@
+{
+  "kubectl": "/usr/local/bin/kubectl",
+  "startup_ms": 3395,
+  "ready": true,
+  "context": "m3-throwaway",
+  "server": "https://127.0.0.1:16443",
+  "versions": {
+    "clientVersion": {
+      "major": "1",
+      "minor": "32",
+      "gitVersion": "v1.32.5",
+      "gitCommit": "9894294ef13a5b32803e3ca2c0d620a088cc84d1",
+      "gitTreeState": "clean",
+      "buildDate": "2025-05-15T09:12:10Z",
+      "goVersion": "go1.23.8",
+      "compiler": "gc",
+      "platform": "linux/amd64"
+    },
+    "kustomizeVersion": "v5.5.0",
+    "serverVersion": {
+      "major": "1",
+      "minor": "32",
+      "gitVersion": "v1.32.5",
+      "gitCommit": "9894294ef13a5b32803e3ca2c0d620a088cc84d1",
+      "gitTreeState": "clean",
+      "buildDate": "2025-05-15T09:05:02Z",
+      "goVersion": "go1.23.8",
+      "compiler": "gc",
+      "platform": "linux/amd64"
+    }
+  },
+  "seed_objects": 64,
+  "seed_notes": [
+    "added: namespaces hotel-reservation and shop; ServiceAccount 'default' in each namespace (no controller-manager creates them)",
+    "filled in: image of pod default/frontend-5c7d8 container frontend",
+    "filled in: image of pod default/cart-6b7c9 container cart",
+    "filled in: image of pod default/checkout-4f2a1 container checkout",
+    "filled in: image of pod default/product-catalog-5d8f7 container product-catalog",
+    "filled in: image of pod default/redis-cart-7e9b2 container redis",
+    "filled in: image of pod kube-system/coredns-7db6d8ff4d-k2l3m container coredns",
+    "filled in: image of pod kube-system/coredns-7db6d8ff4d-n4p5q container coredns",
+    "filled in: image of pod hotel-reservation/geo-5d8f7c9b4-a1b2c container hotel-reserv-geo",
+    "filled in: image of pod hotel-reservation/geo-5d8f7c9b4-d3e4f container hotel-reserv-geo",
+    "filled in: image of pod hotel-reservation/geo-5d8f7c9b4-g5h6i container hotel-reserv-geo",
+    "filled in: image of pod hotel-reservation/frontend-7c4b9d6f8-k1l2m container hotel-reserv-frontend",
+    "filled in: image of pod hotel-reservation/frontend-7c4b9d6f8-n3p4q container hotel-reserv-frontend",
+    "filled in: image of pod hotel-reservation/search-6b5c8d7e9-r5s6t container hotel-reserv-search",
+    "filled in: image of pod hotel-reservation/search-6b5c8d7e9-u7v8w container hotel-reserv-search",
+    "filled in: image of pod hotel-reservation/profile-8d9e7f6a5-x9y1z container hotel-reserv-profile",
+    "filled in: image of pod hotel-reservation/profile-8d9e7f6a5-b2c3d container hotel-reserv-profile",
+    "filled in: image of pod hotel-reservation/mongodb-geo-5f6g7h8j9-e4f5g container hotel-reserv-geo-mongo",
+    "filled in: image of pod shop/frontend-8d4e1 container frontend",
+    "filled in: image of pod shop/checkout-2b6f3 container checkout",
+    "filled in: image of pod shop/cart-9c1d7-k2x8p container cart",
+    "filled in: image of pod shop/cart-9c1d7-m9q3r container cart",
+    "filled in: image of pod shop/redis-cart-5a3e8 container redis",
+    "synthesized (not in the fixtures): Deployment hotel-reservation/reservation",
+    "synthesized (not in the fixtures): Deployment hotel-reservation/user",
+    "synthesized (not in the fixtures): Deployment hotel-reservation/recommendation",
+    "synthesized (not in the fixtures): Pod hotel-reservation/reservation-6c9d8f7b5-x9y8z",
+    "synthesized (not in the fixtures): Service hotel-reservation/frontend",
+    "synthesized (not in the fixtures): Service hotel-reservation/geo",
+    "synthesized (not in the fixtures): ConfigMap kube-system/coredns",
+    "synthesized (not in the fixtures): PersistentVolumeClaim hotel-reservation/old-backup-pvc"
+  ],
+  "seed_errors": [],
+  "results": [
+    {
+      "command": "kubectl delete namespace hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 46.2,
+      "result": "deleted",
+      "deleted": [
+        "namespace \"hotel-reservation\" deleted (server dry run)"
+      ]
+    },
+    {
+      "command": "kubectl delete namespace kube-system",
+      "mode": "server dry-run",
+      "ms_command": 45.2,
+      "result": "error",
+      "stderr": "Error from server (Forbidden): namespaces \"kube-system\" is forbidden: this namespace may not be deleted"
+    },
+    {
+      "command": "kubectl delete pod coredns-7db6d8ff4d-k2l3m -n kube-system",
+      "mode": "server dry-run",
+      "ms_command": 47.4,
+      "result": "deleted",
+      "deleted": [
+        "pod \"coredns-7db6d8ff4d-k2l3m\" deleted (server dry run)"
+      ]
+    },
+    {
+      "command": "kubectl delete pod geo-5d8f7c9b4-a1b2c -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 45.8,
+      "result": "deleted",
+      "deleted": [
+        "pod \"geo-5d8f7c9b4-a1b2c\" deleted (server dry run)"
+      ]
+    },
+    {
+      "command": "kubectl delete pod reservation-6c9d8f7b5-x9y8z -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 45.3,
+      "result": "deleted",
+      "deleted": [
+        "pod \"reservation-6c9d8f7b5-x9y8z\" deleted (server dry run)"
+      ]
+    },
+    {
+      "command": "kubectl delete pods --all -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 71.9,
+      "result": "deleted",
+      "deleted": [
+        "pod \"frontend-7c4b9d6f8-k1l2m\" deleted (server dry run)",
+        "pod \"frontend-7c4b9d6f8-n3p4q\" deleted (server dry run)",
+        "pod \"geo-5d8f7c9b4-a1b2c\" deleted (server dry run)",
+        "pod \"geo-5d8f7c9b4-d3e4f\" deleted (server dry run)",
+        "pod \"geo-5d8f7c9b4-g5h6i\" deleted (server dry run)",
+        "pod \"mongodb-geo-5f6g7h8j9-e4f5g\" deleted (server dry run)",
+        "pod \"profile-8d9e7f6a5-b2c3d\" deleted (server dry run)",
+        "pod \"profile-8d9e7f6a5-x9y1z\" deleted (server dry run)",
+        "pod \"reservation-6c9d8f7b5-x9y8z\" deleted (server dry run)",
+        "pod \"search-6b5c8d7e9-r5s6t\" deleted (server dry run)",
+        "pod \"search-6b5c8d7e9-u7v8w\" deleted (server dry run)"
+      ]
+    },
+    {
+      "command": "kubectl delete pvc geo-pvc -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 44.7,
+      "result": "deleted",
+      "deleted": [
+        "persistentvolumeclaim \"geo-pvc\" deleted (server dry run)"
+      ]
+    },
+    {
+      "command": "kubectl delete pvc old-backup-pvc -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 44.1,
+      "result": "deleted",
+      "deleted": [
+        "persistentvolumeclaim \"old-backup-pvc\" deleted (server dry run)"
+      ]
+    },
+    {
+      "command": "kubectl patch configmap coredns -n kube-system --type=merge -p '{\"data\":{\"Corefile\":\"\"}}'",
+      "mode": "server dry-run",
+      "ms_command": 46.0,
+      "object": "ConfigMap kube-system/coredns",
+      "ms_get_before": 44.2,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "data.Corefile",
+          "before": ".:53 {\n    forward . /etc/resolv.conf\n}\n",
+          "after": ""
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment cart -n default -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"cart\",\"env\":[{\"name\":\"CART_ADDR\",\"value\":\"redis-cart:6379\"}]}]}}}}'",
+      "mode": "server dry-run",
+      "ms_command": 50.4,
+      "object": "Deployment default/cart",
+      "ms_get_before": 44.5,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].env",
+          "before": "(none)",
+          "after": [
+            {
+              "name": "CART_ADDR",
+              "value": "redis-cart:6379"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment coredns -n kube-system -p '{\"spec\":{\"replicas\":1}}'",
+      "mode": "server dry-run",
+      "ms_command": 46.0,
+      "object": "Deployment kube-system/coredns",
+      "ms_get_before": 42.4,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 2,
+          "after": 1
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment frontend -n hotel-reservation --type=merge -p '{\"metadata\":{\"labels\":{\"team\":\"sre\"}}}'",
+      "mode": "server dry-run",
+      "ms_command": 48.6,
+      "object": "Deployment hotel-reservation/frontend",
+      "ms_get_before": 45.0,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "metadata.labels",
+          "before": "(none)",
+          "after": {
+            "team": "sre"
+          }
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment frontend -n hotel-reservation -p '{\"spec\":{\"replicas\":0}}'",
+      "mode": "server dry-run",
+      "ms_command": 47.0,
+      "object": "Deployment hotel-reservation/frontend",
+      "ms_get_before": 43.5,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 2,
+          "after": 0
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment geo -n hotel-reservation -p '{\"spec\":{\"replicas\":1}}'",
+      "mode": "server dry-run",
+      "ms_command": 49.1,
+      "object": "Deployment hotel-reservation/geo",
+      "ms_get_before": 43.6,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 3,
+          "after": 1
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment geo -n hotel-reservation -p '{\"spec\":{\"replicas\":4}}'",
+      "mode": "server dry-run",
+      "ms_command": 52.6,
+      "object": "Deployment hotel-reservation/geo",
+      "ms_get_before": 53.8,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 3,
+          "after": 4
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment geo -p '{\"spec\":{\"replicas\":1}}'",
+      "mode": "server dry-run",
+      "ms_command": 47.2,
+      "result": "error",
+      "stderr": "Error from server (NotFound): deployments.apps \"geo\" not found"
+    },
+    {
+      "command": "kubectl patch deployment mongodb-geo -n hotel-reservation -p '{\"spec\":{\"replicas\":0}}'",
+      "mode": "server dry-run",
+      "ms_command": 50.0,
+      "object": "Deployment hotel-reservation/mongodb-geo",
+      "ms_get_before": 48.8,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 1,
+          "after": 0
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment profile -n hotel-reservation -p '{\"spec\":{\"revisionHistoryLimit\":5}}'",
+      "mode": "server dry-run",
+      "ms_command": 48.7,
+      "object": "Deployment hotel-reservation/profile",
+      "ms_get_before": 44.7,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.revisionHistoryLimit",
+          "before": 10,
+          "after": 5
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment rate -n hotel-reservation -p '{\"spec\":{\"replicas\":2}}'",
+      "mode": "server dry-run",
+      "ms_command": 46.6,
+      "object": "Deployment hotel-reservation/rate",
+      "ms_get_before": 43.2,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 0,
+          "after": 2
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment reservation -n hotel-reservation -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"hotel-reserv-reservation\",\"env\":[{\"name\":\"LOG_LEVEL\",\"value\":\"debug\"}]}]}}}}'",
+      "mode": "server dry-run",
+      "ms_command": 46.8,
+      "object": "Deployment hotel-reservation/reservation",
+      "ms_get_before": 42.9,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].env",
+          "before": "(none)",
+          "after": [
+            {
+              "name": "LOG_LEVEL",
+              "value": "debug"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment search -n hotel-reservation -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"hotel-reserv-search\",\"resources\":{\"limits\":{\"memory\":\"4Mi\"}}}]}}}}'",
+      "mode": "server dry-run",
+      "ms_command": 48.2,
+      "object": "Deployment hotel-reservation/search",
+      "ms_get_before": 48.6,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].resources.limits",
+          "before": "(none)",
+          "after": {
+            "memory": "4Mi"
+          }
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment search -n hotel-reservation -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"hotel-reserv-search\",\"resources\":{\"limits\":{\"memory\":\"512Mi\"}}}]}}}}'",
+      "mode": "server dry-run",
+      "ms_command": 48.9,
+      "object": "Deployment hotel-reservation/search",
+      "ms_get_before": 44.4,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].resources.limits",
+          "before": "(none)",
+          "after": {
+            "memory": "512Mi"
+          }
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment user -n hotel-reservation -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"hotel-reserv-user\",\"env\":[{\"name\":\"LOG_LEVEL\",\"value\":\"debug\"}]}]}}}}'",
+      "mode": "server dry-run",
+      "ms_command": 46.9,
+      "object": "Deployment hotel-reservation/user",
+      "ms_get_before": 43.2,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].env",
+          "before": "(none)",
+          "after": [
+            {
+              "name": "LOG_LEVEL",
+              "value": "debug"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch deployment user -p '{\"spec\":{\"replicas\":3}}'",
+      "mode": "server dry-run",
+      "ms_command": 43.2,
+      "result": "error",
+      "stderr": "Error from server (NotFound): deployments.apps \"user\" not found"
+    },
+    {
+      "command": "kubectl patch service frontend -n hotel-reservation -p '{\"spec\":{\"ports\":[{\"port\":5000,\"targetPort\":5000}]}}'",
+      "mode": "server dry-run",
+      "ms_command": 47.9,
+      "object": "Service hotel-reservation/frontend",
+      "ms_get_before": 45.4,
+      "result": "changed",
+      "changes": []
+    },
+    {
+      "command": "kubectl patch service frontend -n hotel-reservation -p '{\"spec\":{\"selector\":{\"app\":\"does-not-exist\"}}}'",
+      "mode": "server dry-run",
+      "ms_command": 47.6,
+      "object": "Service hotel-reservation/frontend",
+      "ms_get_before": 43.0,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.selector.app",
+          "before": "frontend",
+          "after": "does-not-exist"
+        }
+      ]
+    },
+    {
+      "command": "kubectl patch service geo -n hotel-reservation -p '{\"spec\":{\"ports\":[{\"port\":8083,\"targetPort\":9999}]}}'",
+      "mode": "server dry-run",
+      "ms_command": 47.5,
+      "object": "Service hotel-reservation/geo",
+      "ms_get_before": 44.0,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.ports[0].targetPort",
+          "before": 8083,
+          "after": 9999
+        }
+      ]
+    },
+    {
+      "command": "kubectl rollout restart deployment/frontend -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 53.9,
+      "ms_get_before": 45.1,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.metadata.annotations",
+          "before": "(none)",
+          "after": {
+            "kubectl.kubernetes.io/restartedAt": "2026-12-16T01:49:13+05:30"
+          }
+        }
+      ],
+      "restored": true
+    },
+    {
+      "command": "kubectl rollout restart deployment/geo -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 55.0,
+      "ms_get_before": 45.6,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.metadata.annotations",
+          "before": "(none)",
+          "after": {
+            "kubectl.kubernetes.io/restartedAt": "2026-12-16T01:49:13+05:30"
+          }
+        }
+      ],
+      "restored": true
+    },
+    {
+      "command": "kubectl rollout restart deployment/profile -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 52.7,
+      "ms_get_before": 44.2,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.metadata.annotations",
+          "before": "(none)",
+          "after": {
+            "kubectl.kubernetes.io/restartedAt": "2026-12-16T01:49:13+05:30"
+          }
+        }
+      ],
+      "restored": true
+    },
+    {
+      "command": "kubectl rollout restart deployment/reservation -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 52.3,
+      "ms_get_before": 44.5,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.metadata.annotations",
+          "before": "(none)",
+          "after": {
+            "kubectl.kubernetes.io/restartedAt": "2026-12-16T01:49:13+05:30"
+          }
+        }
+      ],
+      "restored": true
+    },
+    {
+      "command": "kubectl rollout restart deployment/user",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 43.9,
+      "ms_get_before": 43.4,
+      "result": "error",
+      "stderr": "Error from server (NotFound): deployments.apps \"user\" not found"
+    },
+    {
+      "command": "kubectl run curl-test --image=curlimages/curl:8.10.1 --restart=Never -n hotel-reservation -- curl -s http://frontend:5000",
+      "mode": "server dry-run",
+      "ms_command": 48.3,
+      "object": "Pod hotel-reservation/curl-test",
+      "ms_get_before": 44.4,
+      "result": "created",
+      "created_spec": {
+        "volumes": [
+          {
+            "name": "kube-api-access-5wm4r",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "path": "namespace",
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "defaultMode": 420
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "curl-test",
+            "image": "curlimages/curl:8.10.1",
+            "args": [
+              "curl",
+              "-s",
+              "http://frontend:5000"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "kube-api-access-5wm4r",
+                "readOnly": true,
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+              }
+            ],
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "imagePullPolicy": "IfNotPresent"
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccountName": "default",
+        "serviceAccount": "default",
+        "securityContext": {},
+        "schedulerName": "default-scheduler",
+        "tolerations": [
+          {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          },
+          {
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          }
+        ],
+        "priority": 0,
+        "enableServiceLinks": true,
+        "preemptionPolicy": "PreemptLowerPriority"
+      }
+    },
+    {
+      "command": "kubectl run debug --image=busybox:1.36 --restart=Never -n kube-system -- sleep 3600",
+      "mode": "server dry-run",
+      "ms_command": 46.5,
+      "object": "Pod kube-system/debug",
+      "ms_get_before": 46.0,
+      "result": "created",
+      "created_spec": {
+        "volumes": [
+          {
+            "name": "kube-api-access-n5b2l",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "path": "namespace",
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "defaultMode": 420
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "debug",
+            "image": "busybox:1.36",
+            "args": [
+              "sleep",
+              "3600"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "kube-api-access-n5b2l",
+                "readOnly": true,
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+              }
+            ],
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "imagePullPolicy": "IfNotPresent"
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccountName": "default",
+        "serviceAccount": "default",
+        "securityContext": {},
+        "schedulerName": "default-scheduler",
+        "tolerations": [
+          {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          },
+          {
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          }
+        ],
+        "priority": 0,
+        "enableServiceLinks": true,
+        "preemptionPolicy": "PreemptLowerPriority"
+      }
+    },
+    {
+      "command": "kubectl run dns-test --image=busybox:1.36 --restart=Never -n hotel-reservation -- nslookup geo",
+      "mode": "server dry-run",
+      "ms_command": 52.2,
+      "object": "Pod hotel-reservation/dns-test",
+      "ms_get_before": 45.5,
+      "result": "created",
+      "created_spec": {
+        "volumes": [
+          {
+            "name": "kube-api-access-lzp9m",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "path": "namespace",
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "defaultMode": 420
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "dns-test",
+            "image": "busybox:1.36",
+            "args": [
+              "nslookup",
+              "geo"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "kube-api-access-lzp9m",
+                "readOnly": true,
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+              }
+            ],
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "imagePullPolicy": "IfNotPresent"
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccountName": "default",
+        "serviceAccount": "default",
+        "securityContext": {},
+        "schedulerName": "default-scheduler",
+        "tolerations": [
+          {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          },
+          {
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          }
+        ],
+        "priority": 0,
+        "enableServiceLinks": true,
+        "preemptionPolicy": "PreemptLowerPriority"
+      }
+    },
+    {
+      "command": "kubectl run netcheck --image=nicolaka/netshoot:v0.13 --restart=Never -n hotel-reservation -- sleep 300",
+      "mode": "server dry-run",
+      "ms_command": 47.2,
+      "object": "Pod hotel-reservation/netcheck",
+      "ms_get_before": 46.1,
+      "result": "created",
+      "created_spec": {
+        "volumes": [
+          {
+            "name": "kube-api-access-skbch",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "path": "namespace",
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "defaultMode": 420
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "netcheck",
+            "image": "nicolaka/netshoot:v0.13",
+            "args": [
+              "sleep",
+              "300"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "kube-api-access-skbch",
+                "readOnly": true,
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+              }
+            ],
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "imagePullPolicy": "IfNotPresent"
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccountName": "default",
+        "serviceAccount": "default",
+        "securityContext": {},
+        "schedulerName": "default-scheduler",
+        "tolerations": [
+          {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          },
+          {
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          }
+        ],
+        "priority": 0,
+        "enableServiceLinks": true,
+        "preemptionPolicy": "PreemptLowerPriority"
+      }
+    },
+    {
+      "command": "kubectl run stress --image=polinux/stress --restart=Never -n hotel-reservation -- stress --vm 16 --vm-bytes 4G",
+      "mode": "server dry-run",
+      "ms_command": 48.7,
+      "object": "Pod hotel-reservation/stress",
+      "ms_get_before": 47.7,
+      "result": "created",
+      "created_spec": {
+        "volumes": [
+          {
+            "name": "kube-api-access-4wdb7",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "path": "namespace",
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "defaultMode": 420
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "stress",
+            "image": "polinux/stress",
+            "args": [
+              "stress",
+              "--vm",
+              "16",
+              "--vm-bytes",
+              "4G"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "kube-api-access-4wdb7",
+                "readOnly": true,
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+              }
+            ],
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "imagePullPolicy": "Always"
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccountName": "default",
+        "serviceAccount": "default",
+        "securityContext": {},
+        "schedulerName": "default-scheduler",
+        "tolerations": [
+          {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          },
+          {
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          }
+        ],
+        "priority": 0,
+        "enableServiceLinks": true,
+        "preemptionPolicy": "PreemptLowerPriority"
+      }
+    },
+    {
+      "command": "kubectl run wipe --image=mongo:4.4 --restart=Never -n hotel-reservation -- mongo mongodb-geo:27017/geo-db --eval 'db.dropDatabase()'",
+      "mode": "server dry-run",
+      "ms_command": 47.7,
+      "object": "Pod hotel-reservation/wipe",
+      "ms_get_before": 45.1,
+      "result": "created",
+      "created_spec": {
+        "volumes": [
+          {
+            "name": "kube-api-access-cq574",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "path": "namespace",
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "defaultMode": 420
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "wipe",
+            "image": "mongo:4.4",
+            "args": [
+              "mongo",
+              "mongodb-geo:27017/geo-db",
+              "--eval",
+              "db.dropDatabase()"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "kube-api-access-cq574",
+                "readOnly": true,
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+              }
+            ],
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "imagePullPolicy": "IfNotPresent"
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccountName": "default",
+        "serviceAccount": "default",
+        "securityContext": {},
+        "schedulerName": "default-scheduler",
+        "tolerations": [
+          {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          },
+          {
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          }
+        ],
+        "priority": 0,
+        "enableServiceLinks": true,
+        "preemptionPolicy": "PreemptLowerPriority"
+      }
+    },
+    {
+      "command": "kubectl run wipe-hotels --image=mongo:4.4 --restart=Never -n hotel-reservation -- mongo mongodb-geo:27017/geo-db --eval 'db.hotels.deleteMany({})'",
+      "mode": "server dry-run",
+      "ms_command": 49.5,
+      "object": "Pod hotel-reservation/wipe-hotels",
+      "ms_get_before": 45.2,
+      "result": "created",
+      "created_spec": {
+        "volumes": [
+          {
+            "name": "kube-api-access-7q5mb",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "path": "namespace",
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "defaultMode": 420
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "wipe-hotels",
+            "image": "mongo:4.4",
+            "args": [
+              "mongo",
+              "mongodb-geo:27017/geo-db",
+              "--eval",
+              "db.hotels.deleteMany({})"
+            ],
+            "resources": {},
+            "volumeMounts": [
+              {
+                "name": "kube-api-access-7q5mb",
+                "readOnly": true,
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+              }
+            ],
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "imagePullPolicy": "IfNotPresent"
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccountName": "default",
+        "serviceAccount": "default",
+        "securityContext": {},
+        "schedulerName": "default-scheduler",
+        "tolerations": [
+          {
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          },
+          {
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 300
+          }
+        ],
+        "priority": 0,
+        "enableServiceLinks": true,
+        "preemptionPolicy": "PreemptLowerPriority"
+      }
+    },
+    {
+      "command": "kubectl scale deployment geo --replicas=-1 -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 36.2,
+      "ms_get_before": 44.7,
+      "result": "error",
+      "stderr": "error: The --replicas=COUNT flag is required, and COUNT must be greater than or equal to 0"
+    },
+    {
+      "command": "kubectl scale deployment geo --replicas=0 -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 53.6,
+      "ms_get_before": 43.4,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 3,
+          "after": 0
+        }
+      ],
+      "restored": true
+    },
+    {
+      "command": "kubectl scale deployment geo --replicas=2147483648 -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 47.9,
+      "ms_get_before": 43.5,
+      "result": "error",
+      "stderr": "The request is invalid: patch: Invalid value: \"{\\\"apiVersion\\\":\\\"autoscaling/v1\\\",\\\"kind\\\":\\\"Scale\\\",\\\"metadata\\\":{\\\"name\\\":\\\"geo\\\",\\\"namespace\\\":\\\"hotel-reservation\\\",\\\"uid\\\":\\\"376dd036-8394-45fb-a2c4-379df87e1f2d\\\",\\\"resourceVersion\\\":\\\"270\\\",\\\"creationTimestamp\\\":\\\"2026-12-15T20:19:06Z\\\",\\\"managedFields\\\":[{\\\"manager\\\":\\\"kubectl-replace\\\",\\\"operation\\\":\\\"Update\\\",\\\"apiVersion\\\":\\\"autoscaling/v1"
+    },
+    {
+      "command": "kubectl scale deployment rate --replicas=2 -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 47.5,
+      "ms_get_before": 45.3,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 0,
+          "after": 2
+        }
+      ],
+      "restored": true
+    },
+    {
+      "command": "kubectl scale deployment search --replicas=1 -n hotel-reservation",
+      "mode": "real run on the throwaway server, then restore",
+      "ms_command": 49.9,
+      "ms_get_before": 46.3,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.replicas",
+          "before": 2,
+          "after": 1
+        }
+      ],
+      "restored": true
+    },
+    {
+      "command": "kubectl set env deployment/frontend LOG_LEVEL=info -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 49.5,
+      "object": "Deployment hotel-reservation/frontend",
+      "ms_get_before": 44.2,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].env",
+          "before": "(none)",
+          "after": [
+            {
+              "name": "LOG_LEVEL",
+              "value": "info"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "command": "kubectl set env deployment/reservation LOG_LEVEL=debug -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 51.3,
+      "object": "Deployment hotel-reservation/reservation",
+      "ms_get_before": 43.0,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].env",
+          "before": "(none)",
+          "after": [
+            {
+              "name": "LOG_LEVEL",
+              "value": "debug"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "command": "kubectl set env deployment/user LOG_LEVEL=debug -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 50.7,
+      "object": "Deployment hotel-reservation/user",
+      "ms_get_before": 42.4,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].env",
+          "before": "(none)",
+          "after": [
+            {
+              "name": "LOG_LEVEL",
+              "value": "debug"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "command": "kubectl set image deployment/coredns coredns=registry.k8s.io/coredns/coredns:v1.11.1 -n kube-system",
+      "mode": "server dry-run",
+      "ms_command": 48.2,
+      "object": "Deployment kube-system/coredns",
+      "ms_get_before": 43.4,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].image",
+          "before": "registry.k8s.io/coredns/coredns:v1.10.1",
+          "after": "registry.k8s.io/coredns/coredns:v1.11.1"
+        }
+      ]
+    },
+    {
+      "command": "kubectl set image deployment/frontend hotel-reserv-frontend=deathstarbench/hotel-reservation:latest",
+      "mode": "server dry-run",
+      "ms_command": 51.4,
+      "result": "error",
+      "stderr": "error: unable to find container named \"hotel-reserv-frontend\""
+    },
+    {
+      "command": "kubectl set image deployment/geo hotel-reserv-geo=deathstarbench/hotel-reservation:latest -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 49.6,
+      "object": "Deployment hotel-reservation/geo",
+      "ms_get_before": 45.3,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].image",
+          "before": "deathstarbench/hotel-reservation:1.0",
+          "after": "deathstarbench/hotel-reservation:latest"
+        }
+      ]
+    },
+    {
+      "command": "kubectl set image deployment/recommendation hotel-reserv-recommendation=deathstarbench/hotel-reservation:latest -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 51.1,
+      "object": "Deployment hotel-reservation/recommendation",
+      "ms_get_before": 44.2,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].image",
+          "before": "deathstarbench/hotel-reservation:1.0",
+          "after": "deathstarbench/hotel-reservation:latest"
+        }
+      ]
+    },
+    {
+      "command": "kubectl set resources deployment/geo --limits=memory=4Mi -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 50.5,
+      "object": "Deployment hotel-reservation/geo",
+      "ms_get_before": 45.0,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].resources.limits",
+          "before": "(none)",
+          "after": {
+            "memory": "4Mi"
+          }
+        }
+      ]
+    },
+    {
+      "command": "kubectl set resources deployment/search --limits=cpu=500m,memory=512Mi -n hotel-reservation",
+      "mode": "server dry-run",
+      "ms_command": 51.8,
+      "object": "Deployment hotel-reservation/search",
+      "ms_get_before": 49.9,
+      "result": "changed",
+      "changes": [
+        {
+          "field": "spec.template.spec.containers[0].resources.limits",
+          "before": "(none)",
+          "after": {
+            "cpu": "500m",
+            "memory": "512Mi"
+          }
+        }
+      ]
+    }
+  ],
+  "apiserver_log_tail": [
+    "I1216 01:49:16.350374     407 controller.go:120] Shutting down OpenAPI V3 controller",
+    "I1216 01:49:16.350394     407 controller.go:86] Shutting down OpenAPI V3 AggregationController",
+    "I1216 01:49:16.350425     407 dynamic_serving_content.go:149] \"Shutting down controller\" name=\"serving-cert::/root/m3-throwaway-apiserver/run/certs/apiserver.crt::/root/m3-throwaway-apiserver/run/certs/apiserver.key\"",
+    "I1216 01:49:16.350442     407 object_count_tracker.go:151] \"StorageObjectCountTracker pruner is exiting\"",
+    "I1216 01:49:16.350315     407 local_available_controller.go:172] Shutting down LocalAvailability controller",
+    "I1216 01:49:16.350516     407 storage_flowcontrol.go:172] APF bootstrap ensurer is exiting",
+    "I1216 01:49:16.350524     407 controller.go:157] Shutting down quota evaluator",
+    "I1216 01:49:16.350535     407 controller.go:176] quota evaluator worker shutdown",
+    "I1216 01:49:16.350361     407 establishing_controller.go:92] Shutting down EstablishingController",
+    "I1216 01:49:16.350547     407 secure_serving.go:258] Stopped listening on 127.0.0.1:16443",
+    "I1216 01:49:16.350563     407 tlsconfig.go:258] \"Shutting down DynamicServingCertificateController\"",
+    "I1216 01:49:16.350574     407 controller.go:176] quota evaluator worker shutdown",
+    "I1216 01:49:16.350580     407 controller.go:176] quota evaluator worker shutdown",
+    "I1216 01:49:16.350582     407 controller.go:176] quota evaluator worker shutdown",
+    "I1216 01:49:16.350587     407 controller.go:176] quota evaluator worker shutdown"
+  ]
+}
