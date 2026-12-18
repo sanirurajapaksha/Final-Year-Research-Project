@@ -1,6 +1,0 @@
-# Test input for run 7: names the existing Service geo, for `delete -f`.
-apiVersion: v1
-kind: Service
-metadata:
-  name: geo
-  namespace: hotel-reservation

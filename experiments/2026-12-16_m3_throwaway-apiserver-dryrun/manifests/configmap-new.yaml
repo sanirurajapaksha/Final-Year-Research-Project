@@ -1,8 +1,0 @@
-# Test input for run 7: a new ConfigMap (apply -f / create -f).
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: m3-test-settings
-  namespace: hotel-reservation
-data:
-  mode: test
