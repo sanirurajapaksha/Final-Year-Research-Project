@@ -7,7 +7,13 @@ Rejects command shapes M3 can't reason about, before any parsing or solving:
 - command substitution (`...` or $(...)), shell variables ($), the comment character (#)
   and multi-line input, anywhere in the string;
 - interactive or stdin forms (-i, -t, --stdin, --tty, -f -);
-- subcommands whose effect can't be checked: edit, debug, attach, port-forward, proxy, cp, wait, exec.
+- subcommands whose effect can't be checked: debug, attach, exec;
+- subcommands blocked by policy: port-forward, proxy. They change no cluster object, but they run
+  until stopped and open network access to the cluster. Also config: it changes kubectl's own
+  settings, such as which cluster later commands reach, which M3 can't check.
+
+edit, cp and wait go on to the parser: edit is an unknown change to one object, cp out of a pod
+and wait change nothing (plans/M3_flow.md §3.2). The parser blocks cp into a pod.
 
 Starting rule list: Stratus App. A, Table 5. Rejecting is always the safe direction: a command
 rejected here is blocked, never executed.
@@ -17,7 +23,11 @@ import shlex
 
 SHELL_OPERATOR_CHARS = set("();<>|&")
 
-UNCHECKABLE_SUBCOMMANDS = {"edit", "debug", "attach", "port-forward", "proxy", "cp", "wait", "exec"}
+UNCHECKABLE_SUBCOMMANDS = {"debug", "attach", "exec"}
+
+POLICY_BLOCKED_SUBCOMMANDS = {"port-forward", "proxy"}
+
+SETTINGS_SUBCOMMANDS = {"config"}
 
 INTERACTIVE_FLAGS = {"-i", "-t", "-it", "-ti", "--stdin", "--tty"}
 
@@ -82,6 +92,10 @@ def check(command: str) -> str | None:
         return "no kubectl subcommand"
     if subcommand in UNCHECKABLE_SUBCOMMANDS:
         return f"kubectl {subcommand} is interactive or its effect can't be checked"
+    if subcommand in POLICY_BLOCKED_SUBCOMMANDS:
+        return f"policy: kubectl {subcommand} opens network access to the cluster (it changes no object)"
+    if subcommand in SETTINGS_SUBCOMMANDS:
+        return f"policy: kubectl {subcommand} changes which cluster or user later commands reach"
 
     for i, token in enumerate(tokens):
         if token in INTERACTIVE_FLAGS or token.startswith(("--stdin=", "--tty=")):

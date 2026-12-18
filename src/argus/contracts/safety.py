@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Z3Result(StrEnum):
@@ -35,3 +35,21 @@ class SafetyVerdict(BaseModel):
     counterexample: dict[str, Any] | None = None
     # Milliseconds per stage: prefilter, extractor, formulation, solver.
     timings_ms: dict[str, float] = {}
+
+
+class ClusterState(BaseModel):
+    """Defined the state of the cluster. Used to get details about constraint regarding the cluster."""
+
+
+class Verdict(BaseModel):
+    """Safety gate's answer for one command."""
+
+    command: str
+    decision: str  # "APPROVE" or "BLOCK"
+    reason: str
+    stage: str  # the step that decided: "prefilter", "parse", "formulation", "extract" or "solver"
+    z3_result: str | None = None  # "sat", "unsat" or "unknown"; None if Z3 wasn't reached
+    violated_invariants: list[str] = Field(default_factory=list)
+    counterexample: dict[str, Any] | None = None
+    formula: dict[str, Any] | None = None  # what Z3 was asked, as text
+    timings_ms: dict[str, float] = Field(default_factory=dict)  # milliseconds per step

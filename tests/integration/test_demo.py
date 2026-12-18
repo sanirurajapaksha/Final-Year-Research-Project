@@ -9,7 +9,6 @@ from argus.demo.__main__ import main
 from argus.demo.flow import SCENARIOS, STAGES, VERIFY, load_telemetry, namespace_of, outcome, run_flow
 from argus.demo.run import KUBECTL_OUTPUT, verdict_line
 from argus.orchestration.report import compression_report
-from argus.safety import formulation
 
 CART_ADDR, OUT_OF_MEMORY, DISK_FULL = list(SCENARIOS)
 
@@ -24,19 +23,6 @@ def demo_settings(tmp_path) -> Settings:
     )
 
 
-@pytest.fixture
-def fake_llm(monkeypatch):
-    """The LLM reads scenario 1's patch as a pod-template change of cart (no network)."""
-
-    def answer(prompt, schema, model, timeout_s):
-        reply = {"kind": "deployment", "name": "cart", "namespace": "default"}
-        reply["effect"] = "pod_template_change"
-        reply["replicas"] = 0
-        return json.dumps(reply), {}
-
-    monkeypatch.setattr(formulation, "complete_json", answer)
-
-
 def run(name: str, tmp_path) -> dict:
     """Run a sample incident; return its stages by name."""
     text = SCENARIOS[name]["telemetry"].read_text(encoding="utf-8")
@@ -46,7 +32,7 @@ def run(name: str, tmp_path) -> dict:
     return stages
 
 
-def test_stages_come_in_pipeline_order(fake_llm, tmp_path):
+def test_stages_come_in_pipeline_order(tmp_path):
     text = SCENARIOS[CART_ADDR]["telemetry"].read_text(encoding="utf-8")
     names = [stage["name"] for stage in run_flow(load_telemetry(text), demo_settings(tmp_path))]
     assert names == STAGES
@@ -66,7 +52,7 @@ def test_m4_compression_report_uses_the_incident_payload(sample, tmp_path):
     assert details["alert_time_preserved"]
 
 
-def test_missing_cart_addr_is_diagnosed_and_the_fix_is_approved(fake_llm, tmp_path):
+def test_missing_cart_addr_is_diagnosed_and_the_fix_is_approved(tmp_path):
     stages = run(CART_ADDR, tmp_path)
     m1 = stages["M1 · Context"]["details"]
     assert m1["kept_count"] == 5

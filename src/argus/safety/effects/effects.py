@@ -1,0 +1,450 @@
+"""What a kubectl command would change, worked out on the throwaway copy (plan v5, step 1).
+
+effects(copy, state, command) returns (effects, note). Each effect is one object:
+    {"object": "Deployment hr/geo", "action": "changed", "changes": [{"field", "before", "after"}]}
+    {"object": "ConfigMap hr/new", "action": "created", "body": {...}}
+    {"object": "Pod hr/geo-1", "action": "deleted"}  (plus "because" when a delete rule added it)
+The note says why nothing or only part changed, e.g. the API server's refusal.
+
+kubectl's own grammar picks the way, not code for each command:
+1. A command kubectl has no --dry-run for, and that isn't in CHANGES_WITHOUT_DRY_RUN, only reads
+   (get, logs, wait, ...): no change. cp out of a pod: no change.
+2. delete: server dry-run with -o name lists the objects it would delete.
+3. A command with --dry-run and -o: server dry-run; each object kubectl returns is compared with
+   the copy's version.
+4. Anything else, and a dry-run that fails or shows no change: run the command for real on the
+   copy, compare the copy's whole state before and after, then put the copy back.
+Then three delete rules add what the real cluster's controllers would delete (add_deletions).
+
+A refusal (the command fails on the copy) counts as "no change" only when the real cluster would
+refuse in the same way (check_refusals). Otherwise CannotTell is raised, and M3 blocks the command.
+"""
+
+import json
+import subprocess
+
+from argus.safety.command import kubectl_ast, prefilter
+from argus.safety.command.kubectl_grammar import COMMANDS
+from argus.safety.effects.cluster_copy import CopyError, clean, key_of
+
+# Commands that change the cluster although kubectl has no --dry-run for them (kubectl v1.32.5).
+CHANGES_WITHOUT_DRY_RUN = [
+    "apply edit-last-applied",
+    "attach",
+    "certificate approve",
+    "certificate deny",
+    "cp",
+    "create token",
+    "debug",
+    "edit",
+    "exec",
+    "rollout pause",
+    "rollout restart",
+    "rollout resume",
+]
+
+# Their change is typed into an editor or a terminal, or happens inside a container:
+# no API object on the copy shows it.
+CANNOT_CHECK = ["apply edit-last-applied", "attach", "debug", "edit", "exec"]
+
+# Fields every write changes; they say nothing about the command's effect.
+IGNORED = [
+    "metadata.resourceVersion",
+    "metadata.generation",
+    "metadata.managedFields",
+    "metadata.uid",
+    "metadata.creationTimestamp",
+]
+
+MISSING = "(none)"
+
+# A real run that waits for a node or a controller (e.g. drain) never ends on the copy.
+REAL_RUN_TIMEOUT_S = 20
+
+
+class CannotTell(Exception):
+    """The copy can't tell what the command would change. M3 blocks the command (fail-closed)."""
+
+
+def effects(copy, state, command):
+    """What `command` would change on the real cluster, worked out on `copy` (a loaded ClusterCopy).
+
+    `state` is the copy's whole state (copy.state()). After a real run the copy is put back to it.
+    Returns (effects, note). Raises kubectl_ast.ParseError if kubectl wouldn't accept the command,
+    CannotTell if the copy can't tell its effect, and CopyError if the copy itself fails.
+    """
+    ast = kubectl_ast.build(command)
+    path = ast.verb
+    words = prefilter.tokenize(command)[1:]
+    flags = COMMANDS[path]["flags"]
+    if path in CANNOT_CHECK:
+        raise CannotTell("kubectl " + path + ": its change is typed in later or happens inside a container")
+    if path == "cp":
+        return copy_files(ast)
+    if "dry-run" not in flags and path not in CHANGES_WITHOUT_DRY_RUN:
+        return [], "kubectl " + path + " only reads"
+
+    found = None
+    note = ""
+    if path == "delete":
+        found = delete_dry_run(copy, state, ast, words)
+    elif "dry-run" in flags and "output" in flags:
+        found = dry_run(copy, state, words)
+    if found is None:
+        found, note = real_run(copy, state, words)
+    orphan = ast.flags.get("cascade") in ["orphan", "false"]
+    add_deletions(found, state, orphan)
+    return found, note
+
+
+def copy_files(ast):
+    """kubectl cp SOURCE DESTINATION, where a file in a pod is written pod:path."""
+    if len(ast.args) == 2 and ":" in ast.args[1]:
+        raise CannotTell("kubectl cp into a pod changes files inside a container")
+    return [], "kubectl cp out of a pod only reads files"
+
+
+def dry_run(copy, state, words):
+    """Server dry-run: compare each object kubectl returns with the copy's version.
+
+    Returns None if the dry-run failed or showed no change. Then the real run decides: some
+    commands print the object as it was before the change (scale, rollout undo).
+    """
+    proc = copy.kubectl(["-v=6"] + with_flags(words, ["--dry-run=server", "-o", "json"]))
+    if proc.returncode != 0:
+        return None
+    check_refusals(copy, proc)
+    found = []
+    for obj in json_objects(proc.stdout):
+        key = key_of(obj)
+        if key not in state:
+            found.append({"object": key, "action": "created", "body": clean(obj)})
+            continue
+        changes = changes_between(state[key], obj)
+        if changes:
+            found.append({"object": key, "action": "changed", "changes": changes})
+    if not found:
+        return None
+    return found
+
+
+def delete_dry_run(copy, state, ast, words):
+    """delete with server dry-run: -o name lists what it would delete, as kind.group/name.
+
+    Returns None if the dry-run failed or a name doesn't match exactly one object (the same name
+    in two namespaces, and no -n to choose). Then the real run decides.
+    Without -n the namespace may come from a file (-f), so any namespace matches.
+    """
+    proc = copy.kubectl(["-v=6"] + with_flags(words, ["--dry-run=server", "-o", "name"]))
+    if proc.returncode != 0:
+        return None
+    check_refusals(copy, proc)
+    namespace = ast.flags.get("namespace")
+    if ast.flags.get("all-namespaces") == "true":
+        namespace = None
+    found = []
+    for name in proc.stdout.split():
+        key = find_key(state, name, namespace)
+        if key is None:
+            return None
+        found.append({"object": key, "action": "deleted"})
+    return found
+
+
+def find_key(state, name, namespace):
+    """The key of the one object that kubectl's `kind.group/name` names, or None.
+    namespace None means any namespace."""
+    kind_and_group, _, object_name = name.partition("/")
+    kind, _, group = kind_and_group.partition(".")
+    keys = []
+    for key in state:
+        obj = state[key]
+        if obj["kind"].lower() != kind or obj["metadata"]["name"] != object_name:
+            continue
+        if api_group(obj["apiVersion"]) != group:
+            continue
+        object_namespace = obj["metadata"].get("namespace", "")
+        if namespace is None or object_namespace in ["", namespace]:
+            keys.append(key)
+    if len(keys) != 1:
+        return None
+    return keys[0]
+
+
+def real_run(copy, state, words):
+    """Run the command for real on the copy, compare the copy's whole state, then put it back.
+    Returns (effects, note)."""
+    try:
+        proc = copy.kubectl(["-v=6"] + words, timeout_s=REAL_RUN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        proc = None
+    after = copy.state()
+    found = diff_states(state, after)
+    if found:
+        restore(copy, state, after)
+    if proc is not None:
+        return found, check_refusals(copy, proc)
+    waited = "kubectl was still running after " + str(REAL_RUN_TIMEOUT_S) + " s"
+    if not found:
+        raise CannotTell(waited + " and had changed nothing: it waits for a controller or a node")
+    return found, waited + ": the rest waits for a controller or a node"
+
+
+def check_refusals(copy, proc):
+    """Decide whether what the copy refused, the real cluster would refuse too. Returns a note.
+
+    kubectl's -v=6 log gives each request's HTTP status, whatever kubectl prints. A refusal
+    counts as "no change" only when the real cluster would refuse in the same way:
+    - 404 Not Found, on a kind the copy holds completely;
+    - 409 Conflict on a create (the object already exists; on a replace or patch it can mean the
+      copy's version numbers differ from the real cluster's);
+    - 422 Unprocessable Entity (the object is invalid).
+    Anything else may be the copy's own doing (403 Forbidden, a client-side error), so CannotTell.
+    A 404 on a kind the copy doesn't hold completely proves nothing, even if kubectl succeeded.
+    """
+    refused = refused_requests(proc.stderr)
+    for status, _method, url in refused:
+        kind = kind_of(copy, url)
+        if status == 404 and kind in copy.incomplete_kinds:
+            raise CannotTell("the copy doesn't hold every " + kind + ", so 'not found' proves nothing")
+    if proc.returncode == 0:
+        return ""
+    message = last_line(proc.stderr)
+    if not refused:
+        raise CannotTell("kubectl refused it before asking the API server: " + message)
+    for status, method, url in refused:
+        same_on_real_cluster = False
+        if status == 404 and kind_of(copy, url) is not None:
+            same_on_real_cluster = True
+        if status == 409 and method == "POST":
+            same_on_real_cluster = True
+        if status == 422:
+            same_on_real_cluster = True
+        if not same_on_real_cluster:
+            raise CannotTell(
+                "the copy answered HTTP " + str(status) + ", which the real cluster might not: " + message
+            )
+    return "the API server refused it: " + message
+
+
+def refused_requests(log):
+    """(HTTP status, method, URL) of each request answered with an error, from kubectl's -v=6 log.
+    A log line: '... round_trippers.go:560] GET https://... 404 Not Found in 4 milliseconds'."""
+    refused = []
+    for line in log.splitlines():
+        if "round_trippers" not in line:
+            continue
+        words = line.split()
+        for i in range(1, len(words) - 1):
+            if words[i].startswith("https://") and words[i + 1].isdigit():
+                status = int(words[i + 1])
+                if status >= 400:
+                    refused.append((status, words[i - 1], words[i]))
+    return refused
+
+
+def kind_of(copy, url):
+    """The kind a request URL is about, e.g. .../apis/apps/v1/namespaces/hr/deployments/geo → Deployment.
+    None if the URL names no resource the copy serves."""
+    parts = url.split("?")[0].split("/")[3:]  # drop "https:", "" and "127.0.0.1:port"
+    if len(parts) >= 2 and parts[0] == "api":
+        group = ""
+        rest = parts[2:]
+    elif len(parts) >= 3 and parts[0] == "apis":
+        group = parts[1]
+        rest = parts[3:]
+    else:
+        return None
+    if len(rest) >= 3 and rest[0] == "namespaces":
+        resource = rest[2]
+    elif len(rest) >= 1:
+        resource = rest[0]
+    else:
+        return None
+    for key in copy.api_paths:
+        api_version, kind = key.split(" ")
+        if api_group(api_version) == group and copy.api_paths[key][0] == resource:
+            return kind
+    return None
+
+
+def add_deletions(found, state, orphan):
+    """The three delete rules. The copy runs no controllers, so it shows none of these by itself:
+    1. an object only marked for deletion (it waits for a finalizer or a kubelet) counts as deleted;
+    2. deleting a namespace deletes everything in it;
+    3. deleting an object deletes the objects it owns, and theirs, unless --cascade=orphan.
+    Changes `found` in place."""
+    by_key = {}
+    for effect in found:
+        by_key[effect["object"]] = effect
+        if effect["action"] == "changed" and marked_for_deletion(effect):
+            mark_deleted(found, by_key, effect["object"], "it is marked for deletion")
+
+    namespaces = []
+    for effect in found:
+        if effect["action"] == "deleted" and effect["object"].startswith("Namespace /"):
+            namespaces.append(effect["object"][len("Namespace /") :])
+    for key in state:
+        namespace = state[key]["metadata"].get("namespace", "")
+        if namespace in namespaces:
+            mark_deleted(found, by_key, key, "its namespace " + namespace + " is deleted")
+
+    if orphan:
+        return
+    added = True
+    while added:
+        added = False
+        for key in state:
+            if key in by_key and by_key[key]["action"] == "deleted":
+                continue
+            owner = deleted_owner(state[key], by_key)
+            if owner != "":
+                mark_deleted(found, by_key, key, "its owner " + owner + " is deleted")
+                added = True
+
+
+def marked_for_deletion(effect):
+    for change in effect["changes"]:
+        if change["field"] == "metadata.deletionTimestamp":
+            return True
+    return False
+
+
+def mark_deleted(found, by_key, key, because):
+    """Record that the object `key` is deleted, unless it already is."""
+    effect = by_key.get(key)
+    if effect is None:
+        effect = {"object": key}
+        found.append(effect)
+        by_key[key] = effect
+    elif effect["action"] == "deleted":
+        return
+    effect["action"] = "deleted"
+    effect["because"] = because
+    effect.pop("changes", None)
+    effect.pop("body", None)
+
+
+def deleted_owner(obj, by_key):
+    """The key of a deleted owner of `obj`, or "". An owner is in the same namespace or cluster-wide."""
+    namespace = obj["metadata"].get("namespace", "")
+    for ref in obj["metadata"].get("ownerReferences", []):
+        for owner in [ref["kind"] + " " + namespace + "/" + ref["name"], ref["kind"] + " /" + ref["name"]]:
+            if owner in by_key and by_key[owner]["action"] == "deleted":
+                return owner
+    return ""
+
+
+def restore(copy, before, after):
+    """Put the copy back to `before` after a real run. Raises CopyError if it can't."""
+    for key in after:
+        if key not in before:
+            force_delete(copy, after[key])
+    for key in before:
+        if key not in after:
+            copy.create_one(before[key], {})
+        elif changes_between(before[key], after[key]):
+            if "deletionTimestamp" in after[key]["metadata"]:
+                # A terminating object can't be edited back: delete it and create it again.
+                force_delete(copy, after[key])
+                copy.create_one(before[key], {})
+            else:
+                # Replacing keeps the object's uid, which kubectl follows (e.g. rollout undo).
+                copy.replace(clean(before[key]), "")
+                if "status" in before[key]:
+                    copy.replace(before[key], "/status")
+    # Some changes can't be replaced back (e.g. an approved CSR): delete and create those again.
+    now = copy.state()
+    for effect in diff_states(before, now):
+        if effect["action"] == "changed":
+            force_delete(copy, now[effect["object"]])
+            copy.create_one(before[effect["object"]], {})
+    leftover = diff_states(before, copy.state())
+    if leftover:
+        raise CopyError("the copy could not be put back; first difference: " + json.dumps(leftover[0])[:300])
+
+
+def force_delete(copy, obj):
+    """Delete an object from the copy at once. No controller or kubelet runs on the copy to finish
+    a deletion, so its finalizers are removed first and the delete doesn't wait."""
+    body = json.dumps(obj)
+    copy.kubectl(["patch", "-f", "-", "--type=merge", "-p", '{"metadata":{"finalizers":null}}'], body)
+    copy.kubectl(["delete", "-f", "-", "--grace-period=0", "--force", "--wait=false"], body)
+
+
+def diff_states(before, after):
+    """The effects that turn one whole state into another: created, deleted and changed objects."""
+    found = []
+    for key in sorted(set(before) | set(after)):
+        if key not in after:
+            found.append({"object": key, "action": "deleted"})
+        elif key not in before:
+            found.append({"object": key, "action": "created", "body": clean(after[key])})
+        else:
+            changes = changes_between(before[key], after[key])
+            if changes:
+                found.append({"object": key, "action": "changed", "changes": changes})
+    return found
+
+
+def changes_between(before, after):
+    """The fields that differ between two versions of one object."""
+    changes = []
+    diff(before, after, "", changes)
+    return changes
+
+
+def diff(before, after, path, out):
+    """Add each field that differs to `out`, as {"field", "before", "after"}."""
+    if path in IGNORED:
+        return
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in sorted(set(before) | set(after)):
+            child = key
+            if path != "":
+                child = path + "." + key
+            diff(before.get(key, MISSING), after.get(key, MISSING), child, out)
+    elif isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+        for i in range(len(before)):
+            diff(before[i], after[i], path + "[" + str(i) + "]", out)
+    elif before != after:
+        out.append({"field": path, "before": before, "after": after})
+
+
+def json_objects(text):
+    """Every object in kubectl's -o json output: one object, a List, or several objects in a row."""
+    decoder = json.JSONDecoder()
+    objects = []
+    text = text.strip()
+    position = 0
+    while position < len(text):
+        obj, position = decoder.raw_decode(text, position)
+        if obj.get("kind") == "List":
+            objects.extend(obj.get("items", []))
+        else:
+            objects.append(obj)
+        while position < len(text) and text[position].isspace():
+            position += 1
+    return objects
+
+
+def with_flags(words, extra):
+    """Put extra kubectl flags before "--": the words after it belong to the container's command."""
+    cut = len(words)
+    if "--" in words:
+        cut = words.index("--")
+    return words[:cut] + extra + words[cut:]
+
+
+def api_group(api_version):
+    """'apps/v1' → 'apps'; 'v1' → '' (the core group)."""
+    if "/" in api_version:
+        return api_version.split("/")[0]
+    return ""
+
+
+def last_line(text):
+    lines = text.strip().splitlines()
+    if not lines:
+        return ""
+    return lines[-1]
