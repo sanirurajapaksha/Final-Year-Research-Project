@@ -4,7 +4,7 @@
 
 **What it does:** checks one write command against the cluster state before the command runs, and answers APPROVE or BLOCK. A BLOCK carries the reason and, when Z3 finds one, a counterexample.
 
-**Status (17/12/2026): being rebuilt.** Built and tested: the pre-filter, kubectl's grammar and syntax tree (`command/`), and the effects on a throwaway copy (`effects/`). Many other function bodies are still empty (`raise NotImplementedError`), so a check fails, and a failed check blocks. The working PP1 version is on `main`.
+**Status (18/12/2026): being rebuilt.** Built and tested: the pre-filter, kubectl's grammar and syntax tree (`command/`), the effects on a throwaway copy (`effects/`), and rules I1–I4 with Z3 (`solver/`). `verify.py` doesn't call the effects and solver stages yet. Many other function bodies are still empty (`raise NotImplementedError`), so a check fails, and a failed check blocks. The working PP1 version is on `main`.
 
 ## Entry points
 - `verify.verify(command, state) -> Verdict`: M3's own entry point. Plain inputs, so it works with any agent's commands and can be tested on its own.
@@ -36,7 +36,8 @@ safety/
 | 0 | `command/parser.py` | The older per-verb layer: the command → what it changes. `effects/` replaces it; `verify.py` no longer calls it. | to retire |
 | 1 | `effects/cluster_copy.py` | The throwaway copy: a Kubernetes API server and etcd on 127.0.0.1, loaded from a read-only snapshot of the real cluster. | built |
 | 1 | `effects/effects.py` | What the command would change, worked out on the copy, plus the three delete rules. | built |
-| 2 | `solver/compiler.py` | Facts + change → the Z3 formula for this command, then solve it. | to rebuild |
+| 2 | `solver/facts.py` | The effects list + the snapshot → the facts rules I1–I4 need, only for the objects the command touches. Plain Python. | built |
+| 2 | `solver/compiler.py` | Those facts → the Z3 formula for this command (Facts ∧ T ∧ ¬I), then solve it. | built |
 | 2 | `solver/worker.py`, `solver/sandbox.py` | Run the compiler in a separate process with a time limit (plus CPU and memory caps on Linux). | kept |
 | — | `extractor.py` | The cluster state → facts (older step). It stays at the top because the demo imports `argus.safety.extractor`. | to rebuild |
 | — | `formulation.py` | The LLM, only for commands the parser can't read (older step). It stays at the top because the demo's tests import `argus.safety.formulation`. | not in the current flow |
@@ -49,6 +50,14 @@ safety/
 - Every rule needs tests with at least one safe and one unsafe case, plus edge cases: 0 or negative replicas, integer overflow, missing resources.
 - Time each step separately and keep raw result files.
 - The CPU and memory caps need Linux or macOS. On Windows only the time limit applies.
+
+## The rules (for each object the command touches)
+- **I1** a workload (an object with `spec.replicas`) keeps at least its minimum replicas, and the count stays within 0..2^31−1.
+- **I2** nothing in `kube-system`, `kube-public` or `kube-node-lease` changes.
+- **I3** while pods go down (a rollout, deleted pods), a workload keeps at least its minimum ready pods.
+- **I4** a ConfigMap, Secret, PVC or ServiceAccount that a running pod uses isn't deleted.
+- Minimum: the one PodDisruptionBudget's `minAvailable`; with no PDB, 1 if the workload runs pods, else 0.
+- A rule already broken before the command still passes if the command doesn't make it worse.
 
 ## Sandbox settings
 Environment variables, see `.env.example`:
