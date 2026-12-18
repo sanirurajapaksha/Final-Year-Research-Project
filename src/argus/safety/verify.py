@@ -29,8 +29,11 @@ from argus.contracts.safety import Verdict
 from argus.safety.command import prefilter
 
 
-def verify(command: str, kubecontext: str) -> Verdict:
-    """Check one write command against the cluster state and return the verdict."""
+def verify(command: str, snapshot: dict[str, Any]) -> Verdict:
+    """Check one write command against the cluster state and return the verdict.
+
+    `snapshot` is the cluster state, read only: the dict that effects.cluster_copy.read_snapshot returns.
+    """
     timings: dict[str, float] = {}
 
     # Step 0: the pre-filter. A rejected command stops here.

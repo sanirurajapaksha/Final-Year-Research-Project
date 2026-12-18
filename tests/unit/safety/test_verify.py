@@ -2,6 +2,9 @@ import pytest
 
 from argus.safety.verify import verify
 
+# An empty cluster, in the shape effects.cluster_copy.read_snapshot returns.
+SNAPSHOT = {"objects": [], "read": [], "unread": {}, "served_by_pods": []}
+
 
 @pytest.mark.parametrize(
     ("command", "reason_part"),
@@ -13,7 +16,7 @@ from argus.safety.verify import verify
     ],
 )
 def test_prefilter_rejection_blocks_at_the_prefilter(command, reason_part):
-    verdict = verify(command, "kind-dev")
+    verdict = verify(command, SNAPSHOT)
     assert verdict.decision == "BLOCK"
     assert verdict.stage == "prefilter"
     assert verdict.reason.startswith("pre-filter: ")
@@ -24,7 +27,7 @@ def test_prefilter_rejection_blocks_at_the_prefilter(command, reason_part):
 
 
 def test_command_that_passes_the_prefilter_is_still_blocked_until_the_next_steps_exist():
-    verdict = verify("kubectl scale deploy geo --replicas=2 -n hr", "kind-dev")
+    verdict = verify("kubectl scale deploy geo --replicas=2 -n hr", SNAPSHOT)
     assert verdict.decision == "BLOCK"
     assert verdict.stage != "prefilter"
     assert "fail-closed" in verdict.reason
@@ -34,4 +37,4 @@ def test_command_that_passes_the_prefilter_is_still_blocked_until_the_next_steps
 
 def test_verdict_keeps_the_command_byte_exact():
     command = "kubectl annotate deploy geo -n hr note='a;b|c'"
-    assert verify(command, "kind-dev").command == command
+    assert verify(command, SNAPSHOT).command == command
