@@ -170,13 +170,55 @@ def test_minimum_is_unknown_when_m3_cant_tell():
 
 
 def test_max_unavailable():
-    assert facts.max_unavailable(deployment(replicas=4), 4) == 1  # 25% of 4
+    assert facts.max_unavailable("Deployment", {}, 4) == 1  # the default 25% of 4
     # 25% of 1 rounds down to 0, but maxSurge 25% rounds up to 1: no pod goes down first.
-    assert facts.max_unavailable(deployment(replicas=1), 1) == 0
+    assert facts.max_unavailable("Deployment", {}, 1) == 0
     zero = {"rollingUpdate": {"maxUnavailable": 0, "maxSurge": 0}}
-    assert facts.max_unavailable(deployment(strategy=zero), 1) == 1  # Kubernetes takes 1 down anyway
-    assert facts.max_unavailable(deployment(strategy={"type": "Recreate"}), 3) == 3
-    assert facts.max_unavailable(replica_set(), 1) is None
+    assert facts.max_unavailable("Deployment", zero, 1) == 1  # Kubernetes takes 1 down anyway
+    assert facts.max_unavailable("Deployment", {"type": "Recreate"}, 3) == 3
+    assert facts.max_unavailable("ReplicaSet", {}, 1) is None
+    assert facts.max_unavailable("Deployment", None, 1) is None  # a strategy M3 couldn't read
+    assert facts.max_unavailable("Deployment", {"rollingUpdate": "odd"}, 1) is None
+
+
+ROLLING = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "25%", "maxUnavailable": "25%"}}
+
+# The changes M3 found on 20/12 (manual test) for:
+# kubectl patch deployment geo --type=json -p '[{"op":"replace","path":"/spec/strategy",
+#   "value":{"type":"Recreate"}}, ...]'
+TO_RECREATE = [
+    {"field": "spec.strategy.rollingUpdate", "before": ROLLING["rollingUpdate"], "after": "(none)"},
+    {"field": "spec.strategy.type", "before": "RollingUpdate", "after": "Recreate"},
+]
+ADD_ENV = {
+    "field": "spec.template.spec.containers[0].env",
+    "before": [{"name": "JAEGER_SAMPLE_RATIO", "value": "1"}],
+    "after": [{"name": "JAEGER_SAMPLE_RATIO", "value": "1"}, {"name": "LOG_LEVEL", "value": "debug"}],
+}
+
+
+def test_strategy_after_applies_the_command_s_changes():
+    obj = deployment(strategy=ROLLING)
+    effect = {"object": "Deployment hr/geo", "action": "changed", "changes": TO_RECREATE}
+    assert facts.strategy_after(obj, effect) == {"type": "Recreate"}
+    assert obj["spec"]["strategy"] == ROLLING  # the snapshot itself is not changed
+    more = changed("Deployment hr/geo", "spec.strategy.rollingUpdate.maxUnavailable", "25%", "100%")
+    assert facts.strategy_after(obj, more)["rollingUpdate"]["maxUnavailable"] == "100%"
+    whole = changed("Deployment hr/geo", "spec.strategy", ROLLING, {"type": "Recreate"})
+    assert facts.strategy_after(obj, whole) == {"type": "Recreate"}
+
+
+def test_strategy_after_without_strategy_changes_is_the_strategy_before():
+    obj = deployment(strategy=ROLLING)
+    assert facts.strategy_after(obj, None) == ROLLING
+    assert facts.strategy_after(obj, {"object": "Deployment hr/geo", "action": "deleted"}) == ROLLING
+    assert facts.strategy_after(obj, changed("Deployment hr/geo", "spec.replicas", 1, 2)) == ROLLING
+
+
+def test_strategy_after_is_unknown_when_the_path_is_not_in_the_snapshot():
+    obj = deployment()  # no spec.strategy in the snapshot
+    effect = changed("Deployment hr/geo", "spec.strategy.rollingUpdate.maxSurge", "25%", 0)
+    assert facts.strategy_after(obj, effect) is None
 
 
 def test_ready_pods_count_only_ready_pods_of_the_workload():
@@ -204,6 +246,22 @@ def test_rollout_restart_of_one_replica_is_unsat():
     effects = [changed("Deployment hr/geo", field, "(none)", "2026-12-17T17:57:21+05:30")]
     result = solve_effects(effects, GEO_APP)
     assert result["z3_result"] == "unsat"
+
+
+def test_switching_to_recreate_with_a_template_change_is_sat():
+    # Manual test 20/12: this was approved before the fix. Recreate stops geo's only pod
+    # before the new one starts, so geo has no ready pod during the rollout.
+    objects = [deployment(strategy=ROLLING), replica_set(), pod()]
+    effects = [{"object": "Deployment hr/geo", "action": "changed", "changes": TO_RECREATE + [ADD_ENV]}]
+    result = solve_effects(effects, objects)
+    assert result["z3_result"] == "sat"
+    assert result["violated_invariants"] == ["I3 Deployment hr/geo"]
+
+
+def test_switching_to_recreate_alone_starts_no_rollout_and_is_unsat():
+    objects = [deployment(strategy=ROLLING), replica_set(), pod()]
+    effects = [{"object": "Deployment hr/geo", "action": "changed", "changes": TO_RECREATE}]
+    assert solve_effects(effects, objects)["z3_result"] == "unsat"
 
 
 def test_delete_deployment_with_its_cascade_is_sat():

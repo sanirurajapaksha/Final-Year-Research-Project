@@ -14,9 +14,11 @@ This is plain Python on JSON. Z3 sees only the numbers and true/false values it 
 A value M3 can't read is None: Z3 then picks the worst value for it (fail-safe).
 """
 
+import copy
 import math
 
 from argus.safety.effects.cluster_copy import key_of
+from argus.safety.effects.effects import MISSING
 from argus.safety.policy import PROTECTED_NAMESPACES
 
 # Kinds a pod uses by name (I4).
@@ -199,7 +201,8 @@ def workload_facts(key, by_key, effect, deleted):
         "ready_before": ready,
         "ready_deleted": ready_deleted,
         "template_changed": template_changed(effect),
-        "max_unavailable": max_unavailable(obj, after),
+        # The controller rolls out with the strategy the command leaves, not the one before it.
+        "max_unavailable": max_unavailable(obj["kind"], strategy_after(obj, effect), after),
     }
 
 
@@ -315,19 +318,61 @@ def is_ready(pod):
     return False
 
 
-def max_unavailable(obj, replicas):
+def strategy_after(obj, effect):
+    """spec.strategy after the command, or None if M3 can't tell.
+
+    Starts from the strategy in the snapshot and applies the command's changes under spec.strategy,
+    so a command that switches to Recreate and changes the pod template is read as Recreate.
+    """
+    strategy = copy.deepcopy(obj["spec"].get("strategy", {}))
+    if effect is None or effect["action"] != "changed":
+        return strategy
+    for change in effect["changes"]:
+        field = change["field"]
+        if field == "spec.strategy":
+            strategy = copy.deepcopy(change["after"])
+        elif field.startswith("spec.strategy."):
+            parts = field[len("spec.strategy.") :].split(".")
+            strategy = set_field(strategy, parts, change["after"])
+    if strategy == MISSING:
+        return {}  # the API server fills in the default strategy
+    return strategy
+
+
+def set_field(target, parts, value):
+    """Set target[parts[0]][parts[1]]... to value (MISSING removes it).
+
+    Returns target, or None if the path isn't in it. The effects list names a nested field only
+    when that path exists before and after, so a missing path means M3 can't tell.
+    """
+    node = target
+    for part in parts[:-1]:
+        if not isinstance(node, dict) or not isinstance(node.get(part), dict):
+            return None
+        node = node[part]
+    if not isinstance(node, dict):
+        return None
+    if value == MISSING:
+        node.pop(parts[-1], None)
+    else:
+        node[parts[-1]] = value
+    return target
+
+
+def max_unavailable(kind, strategy, replicas):
     """How many pods a Deployment's rollout may take down at once, or None if M3 can't tell.
 
     Only Deployments are read (other kinds: None, so Z3 takes the worst case). Recreate stops every
     pod. RollingUpdate: maxUnavailable rounded down, maxSurge rounded up; if both come to 0,
     Kubernetes takes one pod down anyway (ResolveFenceposts in the deployment controller).
     """
-    if obj["kind"] != "Deployment":
+    if kind != "Deployment" or not isinstance(strategy, dict):
         return None
-    strategy = obj["spec"].get("strategy", {})
     if strategy.get("type") == "Recreate":
         return replicas
     rolling = strategy.get("rollingUpdate", {})
+    if not isinstance(rolling, dict):
+        return None
     unavailable = pods_from(rolling.get("maxUnavailable", DEFAULT_MAX_UNAVAILABLE), replicas, False)
     surge = pods_from(rolling.get("maxSurge", DEFAULT_MAX_SURGE), replicas, True)
     if unavailable == 0 and surge == 0:
