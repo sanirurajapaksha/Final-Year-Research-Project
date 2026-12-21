@@ -19,6 +19,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from argus.diagnosis.core.belief import BALANCED
+
 # Every tag M2 uses around untrusted text. Only these are stripped from the text itself: kubectl output
 # legitimately contains other angle-bracket words, such as "<none>" in `kubectl get endpoints`.
 TAGS = (
@@ -144,6 +146,66 @@ def render_score(command: str, output: str, hypotheses: dict[str, str]) -> str:
             "",
             untrusted_note("hypotheses", "command", "read_output"),
             'Answer with JSON only: {"verdicts": [{"id": "H1", "verdict": "neutral"}, ...]}',
+        ]
+    )
+
+
+SCORE_QUOTED_VERSION = "score-quoted-v1"
+
+
+def render_score_quoted(command: str, output: str, hypotheses: dict[str, str]) -> str:
+    """The SCORE step with ARGUS_M2_BALANCED_SCORING on. `hypotheses` maps id -> "label | expects: ...",
+    already in the order to show (the controller mixes it).
+
+    What the calibration report recommends for an LLM judging evidence: the hypotheses come from someone
+    else; it argues for and against each one before the verdict; it quotes the output the verdict rests
+    on (the controller turns a support or refute without a real quote into neutral); and each word
+    carries its weight in the text, taken from belief.BALANCED so the prompt and the numbers agree.
+    """
+    strong, weak = BALANCED["strong-support"], BALANCED["weak-support"]
+    listed = "\n".join(f"{h}: {text}" for h, text in hypotheses.items())
+    return "\n".join(
+        [
+            "You check evidence for a Kubernetes root-cause diagnosis. Other engineers proposed the",
+            "hypotheses in <hypotheses>, in no particular order; you wrote none of them. For each one,",
+            "judge how the output of the read in <command> bears on it.",
+            "",
+            "For each hypothesis, in this order:",
+            '1. case_for: one sentence on what in <read_output> fits the hypothesis, or "nothing".',
+            '2. case_against: one sentence on what in <read_output> contradicts it, or "nothing".',
+            "3. quote: the exact text of <read_output> the verdict rests on, copied character for",
+            "   character, at most 200 characters. Leave it empty for neutral.",
+            "4. verdict: exactly one of these words.",
+            f"   - strong-support: the output directly shows what the hypothesis expects (about {strong:g}",
+            "     times more likely if the hypothesis is true than if it is false).",
+            "   - weak-support: the output fits it, but would be common if another hypothesis were true",
+            f"     (about {weak:g} times more likely).",
+            "   - neutral: nothing in the output tells this hypothesis apart from the others (no change).",
+            "   - weak-refute: the output is somewhat unexpected if it were true, without ruling it out",
+            f"     (about {weak:g} times less likely).",
+            "   - strong-refute: the output directly contradicts something that must hold if it were true",
+            f"     (about {strong:g} times less likely).",
+            "",
+            "Rules:",
+            "- Judge only from the text in <read_output>. A support or refute whose quote is not in",
+            "  <read_output> counts as neutral, so quote the text itself, not a summary of it.",
+            "- Absence is evidence when the output is the whole object the hypothesis is about: a",
+            "  deployment whose container has no DB_HOST in its env directly shows DB_HOST is missing",
+            "  (strong-support for 'missing': quote the container's env list). When the output does not",
+            "  cover the place the hypothesis points at, the verdict is neutral.",
+            "- Output most of the hypotheses would produce alike (a timeout, a crash loop, a 5xx error) is",
+            "  weak-support at most: strong verdicts are for output that tells the hypotheses apart.",
+            "- A read run for one hypothesis can still bear on another; judge each one on its own.",
+            "- Give exactly one verdict for every id listed, and no other ids.",
+            "- [ip], [redacted] and similar marks are values removed for privacy, not evidence of a fault.",
+            "",
+            wrap("hypotheses", listed, cap=4000),
+            wrap("command", command, cap=500),
+            wrap("read_output", output, cap=READ_OUTPUT_CAP),
+            "",
+            untrusted_note("hypotheses", "command", "read_output"),
+            'Answer with JSON only: {"verdicts": [{"id": "H1", "case_for": "...", "case_against": "...",',
+            '"quote": "...", "verdict": "neutral"}, ...]}',
         ]
     )
 
@@ -367,6 +429,15 @@ def render_answer(diagnosis: list[str], evidence: list[dict], signals: list[str]
 PROMPTS: dict[str, Template] = {
     "score": Template(
         "score", SCORE_VERSION, render_score, max_tokens=3000, timeout_s=60.0, reasoning={"effort": "low"}
+    ),
+    # score_quoted writes two sentences and a quote per hypothesis before each verdict: more tokens.
+    "score_quoted": Template(
+        "score_quoted",
+        SCORE_QUOTED_VERSION,
+        render_score_quoted,
+        max_tokens=4000,
+        timeout_s=60.0,
+        reasoning={"effort": "low"},
     ),
     "draft": Template("draft", DRAFT_VERSION, render_draft, max_tokens=1500, reasoning={"enabled": False}),
     # fix: with thinking "low" it used all 3000 tokens and sent nothing; off answers in seconds, and the

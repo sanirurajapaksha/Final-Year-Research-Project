@@ -28,6 +28,7 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace and the nodes, volumes and network policies under it itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_SWEEP_LOGS` | the sweep reads no logs | `on`, with `ARGUS_M2_SWEEP=on`: the sweep also reads each workload's logs and keeps their error lines, cleaned of secrets and IP addresses (see Logs below). On without the sweep stops the run, and so does any value but on or off |
 | `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_BALANCED_SCORING` | today's verdict weights and score prompt | `on`: mirror-image verdict weights capped at 5, a quote from the output for every support or refute, the case for and against each hypothesis, a mixed hypothesis order and less weight for a repeat read of one place (see Scoring below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. Until the loop reads `use_eig`, `A2` and `A3` run the same.
 
@@ -120,3 +121,22 @@ With `ARGUS_M2_JUDGE_ANSWER=on`, M2 words its top hypothesis the way SREGym's ju
 - The evidence starts with the cluster's lines about the origin (at most 3, from the sweep or M1), then its reads, then the notes. There is no report line: this answer replaces the report, and `report_text` holds it.
 
 The kind comes from code when it can tell: a selector, endpoint or target-port fault is the Service's, though a pod's node selector or a policy's pod selector is not; otherwise the sweep's kind for the component (a workload's kind, or Node or NetworkPolicy), or the workload the hypothesis's test reads. A node has no namespace, so a node's answer names none. With the model on, it writes the mechanism and the effect (prompt `answer-v1`), and fills in the kind only where code can't tell (never Pod). Code checks its text: every value in backticks and every number must appear in the reads or the cluster's lines it was given, no other component may be named outside such a value, and the two parts must be at most 70 words. Without the model, or when a check fails, a template writes them from the hypothesis's fault, the first cluster line about the origin and an effect chosen by the kind of fault. The answer never changes which hypothesis is on top.
+
+## Scoring
+
+With `ARGUS_M2_BALANCED_SCORING=on`, every version of M2 weighs a read's evidence more carefully (`loop/balance.py`, `belief.BALANCED`, prompt `score-quoted-v1`). It follows the calibration report in `M2_context/research`:
+
+| Verdict | Today | Balanced |
+|---|---|---|
+| strong-support | ×4 | ×5 |
+| weak-support | ×1.5 | ×2 |
+| neutral | ×1 | ×1 |
+| weak-refute | ×0.5 | ×0.5 (÷2) |
+| strong-refute | ×0.1 | ×0.2 (÷5) |
+
+- **Mirror-image weights.** A support and a refute of the same strength cancel out. With today's weights a strong-support and a strong-refute together leave 0.4, so a hypothesis loses even when the evidence is split. The cap of 5 keeps one verdict from settling a diagnosis: a typical first guess (0.28) reaches 0.66 after one strong-support, below the 0.80 needed to stop.
+- **A quote for every verdict.** For each hypothesis the LLM first writes the case for it and the case against it, then quotes the text of the output its verdict rests on. Code checks the quote against the output as the LLM saw it (secrets and IPs redacted), ignoring spaces and case, with `...` allowed between parts. A support or refute without a real quote of at least 4 characters counts as neutral, and the trajectory lists those ids as `unquoted`. This guards against the LLM's most common error: calling evidence support when it shows nothing.
+- **No favourite by position.** The hypotheses are presented as other engineers' ideas, in an order mixed by the read's id and command, so the same read always gets the same order.
+- **Repeat reads count less.** Reads of one place see the same thing. A place is the component, the kubectl verb and the kind: `describe pods -l app=geo` and `describe pod geo-7c9` are one place, and all of a component's logs are one. The n-th good read of a place has its weights raised to the power 1/sqrt(n): a second strong-support counts ×3.1 instead of ×5. The trajectory shows `damp` on those reads.
+
+Without an LLM the rule scorer's verdicts get the same weights and damping; quotes are an LLM rule only. The weights are a design choice taken from a bedside likelihood-ratio scale used in medicine, not fitted to our data, so dev runs should compare the switch on and off.

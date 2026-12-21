@@ -40,6 +40,12 @@ def no_judge_answer_from_the_shell(monkeypatch):
     monkeypatch.delenv("ARGUS_M2_JUDGE_ANSWER", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_reasoning_switches_from_the_shell(monkeypatch):
+    """M2's unit tests turn on balanced scoring only where a test asks for it."""
+    monkeypatch.delenv("ARGUS_M2_BALANCED_SCORING", raising=False)
+
+
 @pytest.fixture
 def m2_context():
     """Load an M2 context fixture by name: m2_context("cart_addr") -> (SemanticContext, truth dict)."""

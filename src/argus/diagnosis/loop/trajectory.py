@@ -120,6 +120,7 @@ def to_events(
                 "sweep": cfg.sweep,
                 "sweep_logs": cfg.sweep_logs,
                 "judge_answer": cfg.judge_answer,
+                "balanced_scoring": cfg.balanced_scoring,
             },
         }
     ]
@@ -144,6 +145,8 @@ def to_events(
                 output_chars=len(e.output),
                 verdicts=step["verdicts"],
             )
+            # Balanced scoring: how much this read was damped, and whose verdict lost its quote.
+            line.update({k: step[k] for k in ("damp", "unquoted") if k in step})
         if "added" in step:
             line["added"] = step["added"]
         events.append(line)

@@ -13,6 +13,20 @@ LAMBDA = {
     "strong-refute": 0.1,
 }
 
+# ARGUS_M2_BALANCED_SCORING: the same five words with mirror-image multipliers, so a support and a refute
+# of the same strength cancel out (with LAMBDA, a strong-support and a strong-refute leave 0.4). Capped at
+# 5, so one verdict can't settle a diagnosis alone: a typical first guess (0.28 of the belief) reaches 0.66
+# after one strong-support, below theta (one read can still refute every rival too: devil's advocate is
+# for that). The 2 and 5 levels are a bedside likelihood-ratio scale from medicine, as the calibration
+# report recommends; they are a design choice, not fitted to our data.
+BALANCED = {
+    "strong-support": 5.0,
+    "weak-support": 2.0,
+    "neutral": 1.0,
+    "weak-refute": 0.5,
+    "strong-refute": 0.2,
+}
+
 
 @dataclass
 class Params:
@@ -22,6 +36,7 @@ class Params:
     eps: float = 0.05  # prune hypotheses below this
     rho: float = 0.30  # if the best real belief is below this, think again
     inherit: float = 0.8  # share of H0's mass given to new hypotheses
+    lam: dict[str, float] = field(default_factory=lambda: dict(LAMBDA))  # verdict word -> multiplier
 
 
 @dataclass
@@ -46,13 +61,22 @@ class BeliefState:
         """Real hypotheses still in play (never H0)."""
         return [h for h, s in self.status.items() if s == "active" and h != H0]
 
-    def update(self, verdicts: dict[str, str], evidence_id: str) -> None:
-        """Apply one test result. Missing or unknown ids count as neutral."""
+    def update(self, verdicts: dict[str, str], evidence_id: str, damp: float = 1.0, **notes) -> None:
+        """Apply one test result. Missing or unknown ids count as neutral.
+
+        `damp` (above 0, at most 1) raises every multiplier to that power, so a read of a place that was
+        already read counts less: the controller passes 1/sqrt(n) for the n-th read of one place. It is
+        logged only when it changed something. `notes` are only logged (e.g. which verdicts lost their
+        quote).
+        """
+        if not 0 < damp <= 1:
+            raise ValueError(f"damp must be above 0 and at most 1, not {damp}")
         for h in self.active():
-            self.belief[h] *= LAMBDA[verdicts.get(h, "neutral")]
+            self.belief[h] *= self.params.lam[verdicts.get(h, "neutral")] ** damp
         self._normalize()
         self._prune()
-        self._log("update", evidence=evidence_id, verdicts=dict(verdicts))
+        damped = {"damp": round(damp, 4)} if damp < 1 else {}
+        self._log("update", evidence=evidence_id, verdicts=dict(verdicts), **damped, **notes)
 
     def decide(self) -> str:
         """'stop', 'continue' or 'rehypothesize'."""

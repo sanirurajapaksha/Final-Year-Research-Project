@@ -23,6 +23,7 @@ TRAJECTORY_SWITCH = "ARGUS_M2_TRAJECTORY"  # on: diagnose() logs every step of t
 SWEEP_SWITCH = "ARGUS_M2_SWEEP"  # on: diagnose() first reads the namespace and the nodes under it itself
 SWEEP_LOGS_SWITCH = "ARGUS_M2_SWEEP_LOGS"  # on: the sweep also reads the errors in each workload's logs
 JUDGE_ANSWER_SWITCH = "ARGUS_M2_JUDGE_ANSWER"  # on: the top hypothesis is stated as an RCA judge checks it
+BALANCED_SCORING_SWITCH = "ARGUS_M2_BALANCED_SCORING"  # on: mirror-image weights, quoted LLM verdicts
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -99,6 +100,12 @@ class DiagnosisConfig:
     # components. It replaces the report. None reads ARGUS_M2_JUDGE_ANSWER (off unless set). It changes
     # how the answer is written, not which answer, so every version of M2 gets it: not a preset flag.
     judge_answer: bool | None = None
+    # Balanced scoring (loop/balance.py): mirror-image verdict multipliers capped at 5 (belief.BALANCED);
+    # the LLM argues for and against each hypothesis and quotes the output for every support or refute,
+    # or the verdict counts as neutral; it sees the hypotheses in a mixed order; a second read of one
+    # place counts less (1/sqrt(n)). None reads ARGUS_M2_BALANCED_SCORING (off unless set). It changes how
+    # every version of M2 weighs evidence, so the versions stay comparable: not a preset flag.
+    balanced_scoring: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -120,6 +127,8 @@ class DiagnosisConfig:
             raise ValueError(f"{SWEEP_LOGS_SWITCH} reads logs during the sweep: turn {SWEEP_SWITCH} on too")
         if self.judge_answer is None:
             object.__setattr__(self, "judge_answer", _switch_on(JUDGE_ANSWER_SWITCH))
+        if self.balanced_scoring is None:
+            object.__setattr__(self, "balanced_scoring", _switch_on(BALANCED_SCORING_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")

@@ -3,18 +3,21 @@
 DRAFT -> PRIOR -> (PLAN -> EXECUTE -> SCORE -> UPDATE -> DECIDE)* -> REHYPOTHESIZE or finish.
 """
 
+import math
 import time
 from dataclasses import dataclass, replace
 
 from pydantic import BaseModel, model_validator
 
-from argus.diagnosis.core.belief import H0, BeliefState
+from argus.diagnosis.core.belief import BALANCED, H0, BeliefState
 from argus.diagnosis.core.config import DiagnosisConfig
 from argus.diagnosis.core.models import DiagContext, DiagnosisReport, Evidence, HypothesisSpec, Verdict
+from argus.diagnosis.loop.balance import quoted, read_place, shuffled
 from argus.diagnosis.loop.generator import RuleGenerator
 from argus.diagnosis.loop.llm_generator import LLMGenerator
 from argus.diagnosis.ports.base import LLMClient, LLMUnavailable, ReadExecutor, guarded_run
 from argus.diagnosis.ports.fakes import NoLLM, NullReadExecutor
+from argus.diagnosis.prompts import READ_OUTPUT_CAP, clean
 
 
 class VerdictItem(BaseModel):
@@ -49,6 +52,44 @@ class ScoreAnswer(BaseModel):
         return {h: v for h, v in out.items() if h not in clash}
 
 
+class QuotedVerdict(BaseModel):
+    """One hypothesis's verdict with balanced scoring on: the case for and against it, the text of the
+    output the verdict rests on, then the word. The LLM writes the fields in this order, so it argues both
+    sides before it picks a word."""
+
+    id: str
+    case_for: str
+    case_against: str
+    quote: str
+    verdict: Verdict
+
+
+class QuotedScoreAnswer(BaseModel):
+    """The LLM's reading of one piece of evidence with ARGUS_M2_BALANCED_SCORING on."""
+
+    verdicts: list[QuotedVerdict] = []
+
+    def checked(self, output: str) -> tuple[dict[str, str], list[str]]:
+        """Verdict per id, and the ids whose support or refute had no real quote.
+
+        A support or refute whose quote isn't in `output` (the read's text as the LLM saw it) counts as
+        neutral: the LLM must show the line its verdict rests on, which is where it most often calls
+        evidence support when it shows nothing. An id answered twice with different words is dropped.
+        """
+        out: dict[str, str] = {}
+        clash: set[str] = set()
+        unquoted: list[str] = []
+        for item in self.verdicts:
+            word = item.verdict
+            if word != "neutral" and not quoted(item.quote, output):
+                word = "neutral"
+                unquoted += [item.id] if item.id not in unquoted else []
+            if item.id in out and out[item.id] != word:
+                clash.add(item.id)
+            out.setdefault(item.id, word)
+        return {h: v for h, v in out.items() if h not in clash}, unquoted
+
+
 @dataclass
 class LoopResult:
     belief: BeliefState
@@ -81,6 +122,8 @@ class Controller:
     def run(self, ctx: DiagContext) -> LoopResult:
         cfg = self.cfg
         params = cfg.params if cfg.use_h0 else replace(cfg.params, pi0=0.0)
+        if cfg.balanced_scoring:  # ARGUS_M2_BALANCED_SCORING: mirror-image multipliers, at most 5
+            params = replace(params, lam=dict(BALANCED))
         bs = BeliefState(params=params)
         hyps: dict[str, HypothesisSpec] = {}
         evidence: list[Evidence] = []
@@ -110,7 +153,9 @@ class Controller:
                 evidence.append(self._execute(hyp, f"E{len(evidence) + 1}"))  # EXECUTE
                 if time.monotonic() > deadline:  # the read itself ate the budget: skip the LLM call
                     return finish("budget", low=True)
-                bs.update(self._score(evidence[-1], bs, hyps, ctx), evidence[-1].id)  # SCORE + UPDATE
+                ev = evidence[-1]
+                verdicts, notes = self._score(ev, bs, hyps, ctx)  # SCORE
+                bs.update(verdicts, ev.id, self._damp(ev, evidence, hyps), **notes)  # UPDATE
                 if time.monotonic() > deadline:  # a late answer must not report "confident"
                     return finish("budget", low=True)
                 decision = bs.decide()  # DECIDE
@@ -158,22 +203,46 @@ class Controller:
 
     def _score(
         self, ev: Evidence, bs: BeliefState, hyps: dict[str, HypothesisSpec], ctx: DiagContext
-    ) -> dict[str, str]:
-        """Verdict per active hypothesis. A failed read is all neutral; so is no/invalid LLM answer,
-        unless a rule scorer is plugged in, which then reads the evidence instead."""
+    ) -> tuple[dict[str, str], dict]:
+        """Verdict per active hypothesis, and notes for the log. A failed read is all neutral; so is
+        no/invalid LLM answer, unless a rule scorer is plugged in, which then reads the evidence instead.
+
+        With balanced scoring the LLM sees the hypotheses in a mixed order and must quote the output for
+        each support or refute; the ids whose quote wasn't there are noted as "unquoted"."""
         if not ev.ok:
-            return {}
+            return {}, {}
         active = bs.active()
+        listed = {h: f"{hyps[h].label()} | expects: {hyps[h].expected}" for h in active}
+        notes: dict = {}
         try:
-            answer = self.llm.structured(
-                "score",
-                ScoreAnswer,
-                command=ev.command,
-                output=ev.output,
-                hypotheses={h: f"{hyps[h].label()} | expects: {hyps[h].expected}" for h in active},
-            )
+            if self.cfg.balanced_scoring:
+                quoted_answer = self.llm.structured(
+                    "score_quoted",
+                    QuotedScoreAnswer,
+                    command=ev.command,
+                    output=ev.output,
+                    hypotheses=shuffled(listed, seed=f"{ev.id} {ev.command}"),
+                )
+                # Checked against the text as the prompt showed it: secrets and IPs redacted, cut to the cap.
+                verdicts, unquoted = quoted_answer.checked(clean(ev.output, READ_OUTPUT_CAP))
+                if unquoted := [h for h in unquoted if h in active]:
+                    notes["unquoted"] = unquoted
+            else:
+                answer = self.llm.structured(
+                    "score", ScoreAnswer, command=ev.command, output=ev.output, hypotheses=listed
+                )
+                verdicts = answer.by_id()
         except (LLMUnavailable, ValueError):  # pydantic's ValidationError is a ValueError
             if self.scorer is None:
-                return {}
-            return self.scorer.score(ev, {h: hyps[h] for h in active}, ctx)
-        return {h: v for h, v in answer.by_id().items() if h in active}  # invented ids ignored
+                return {}, {}
+            return self.scorer.score(ev, {h: hyps[h] for h in active}, ctx), {}
+        return {h: v for h, v in verdicts.items() if h in active}, notes  # invented ids ignored
+
+    def _damp(self, ev: Evidence, evidence: list[Evidence], hyps: dict[str, HypothesisSpec]) -> float:
+        """1/sqrt(n) with balanced scoring, where this read is the n-th good read of its place
+        (balance.read_place): reads of one place see the same thing, so each one adds less. 1 otherwise."""
+        if not self.cfg.balanced_scoring or not ev.ok:
+            return 1.0
+        here = read_place(hyps[ev.hyp_id].component, ev.command)
+        n = sum(1 for e in evidence if e.ok and read_place(hyps[e.hyp_id].component, e.command) == here)
+        return 1 / math.sqrt(n)
