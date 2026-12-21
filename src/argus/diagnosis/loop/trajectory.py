@@ -122,6 +122,7 @@ def to_events(
                 "judge_answer": cfg.judge_answer,
                 "balanced_scoring": cfg.balanced_scoring,
                 "plan_by_eig": cfg.plan_by_eig,  # with use_eig: PLAN by information gain
+                "devils_advocate": cfg.devils_advocate,  # a rival's own read before the first stop
             },
         }
     ]
@@ -130,6 +131,7 @@ def to_events(
     events += [{"run": run, "event": "hypothesis", **h.model_dump()} for h in result.hypotheses.values()]
     evidence = {e.id: e for e in result.evidence}
     plans = {p["evidence"]: p for p in result.plans}  # ARGUS_M2_EIG: why each read was chosen
+    challenge = result.challenge  # ARGUS_M2_DEVILS_ADVOCATE: its line goes just after the read it ran
     for step, before, leader in _leaders(result.belief.history):
         if step.get("evidence") in plans:  # the choice goes just before the read it chose
             events.append({"run": run, "event": "plan", **plans[step["evidence"]]})
@@ -153,7 +155,14 @@ def to_events(
             line.update({k: step[k] for k in ("damp", "unquoted") if k in step})
         if "added" in step:
             line["added"] = step["added"]
+        if "revived" in step:  # devil's advocate put a pruned rival back in play for its own read
+            line["revived"] = step["revived"]
         events.append(line)
+        if challenge and step.get("evidence") == challenge["evidence"]:
+            events.append({"run": run, "event": "devils_advocate", **challenge})
+            challenge = None
+    if challenge:  # the time ran out before its read was weighed: no update line to follow
+        events.append({"run": run, "event": "devils_advocate", **challenge})
     events += [{"run": run, "event": "llm_call", **call} for call in calls or []]
     events.append(summary(result, run, elapsed_ms))
     return events
@@ -186,8 +195,11 @@ def anchoring(result: LoopResult, top: str | None) -> dict:
     first_leader: who led before any read. kept_first_leader: the answer (`top`, never H0) is still that
     first lead, which is anchoring when the first lead was wrong. leader_changes: how often the lead
     changed hands, H0 included. reads_on_leader / reads_on_rivals: reads aimed at the leader of the
-    moment vs at a rival.
+    moment vs at a rival. challenged_rival / challenge_held: with devil's advocate, the rival read before
+    the first stop and whether M2 still stopped on the same leader after it (None: no check ran, or the
+    time ran out before it counted).
     """
+    challenge = result.challenge or {}
     steps = _leaders(result.belief.history)
     leaders = [leader for _, _, leader in steps]
     tested = {e.id: e.hyp_id for e in result.evidence}
@@ -204,6 +216,8 @@ def anchoring(result: LoopResult, top: str | None) -> dict:
         "leader_changes": sum(1 for a, b in zip(leaders, leaders[1:], strict=False) if a != b),
         "reads_on_leader": sum(aims),
         "reads_on_rivals": len(aims) - sum(aims),
+        "challenged_rival": challenge.get("rival"),
+        "challenge_held": challenge.get("held"),
     }
 
 

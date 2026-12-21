@@ -113,6 +113,14 @@ class BeliefState:
         self.belief[H0] -= share
         self._log("rehypothesize", added=list(new_ids))
 
+    def revive(self, h: str) -> None:
+        """Put a pruned hypothesis back in play at the belief it has, so a read can still count for or
+        against it (devil's advocate). Logged as a "revive" step. Anything not pruned is left as it is."""
+        if self.status.get(h) != "pruned":
+            return
+        self.status[h] = "active"
+        self._log("revive", revived=h)
+
     def _normalize(self) -> None:
         total = sum(self.belief.values())
         for h in self.belief:

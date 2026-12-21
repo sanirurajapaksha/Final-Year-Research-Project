@@ -1,6 +1,7 @@
 """CONTROL step: the diagnosis loop. Plain Python makes every decision; the LLM only fills in data.
 
 DRAFT -> PRIOR -> (PLAN -> EXECUTE -> SCORE -> UPDATE -> DECIDE)* -> REHYPOTHESIZE or finish.
+With devil's advocate on, the first DECIDE that would stop runs the strongest rival's own read first.
 """
 
 import math
@@ -98,6 +99,7 @@ class LoopResult:
     evidence: list[Evidence]
     report: DiagnosisReport
     plans: list[dict] = field(default_factory=list)  # each PLAN choice by information gain (ARGUS_M2_EIG)
+    challenge: dict | None = None  # the rival's read before the first stop (ARGUS_M2_DEVILS_ADVOCATE)
 
 
 class Controller:
@@ -131,6 +133,7 @@ class Controller:
         evidence: list[Evidence] = []
         planner = Planner(self.llm) if cfg.plan_by_eig and cfg.use_eig else None  # None: favourite first
         plans: list[dict] = []
+        challenge: dict | None = None  # devil's advocate: once, before the first stop
         tested: set[str] = set()
         rehyps = 0
         rounds = 1  # the first draft is round 1
@@ -138,7 +141,19 @@ class Controller:
 
         def finish(reason: str, low: bool = False) -> LoopResult:
             report = DiagnosisReport(stop_reason=reason, low_confidence=low, usage=dict(self.llm.usage))
-            return LoopResult(bs, hyps, evidence, report, plans)
+            return LoopResult(bs, hyps, evidence, report, plans, challenge)
+
+        def check(hyp: HypothesisSpec) -> bool:
+            """EXECUTE, SCORE and UPDATE: run the hypothesis's test and weigh what it shows. False when
+            the time ran out on the way."""
+            tested.add(hyp.id)
+            evidence.append(self._execute(hyp, f"E{len(evidence) + 1}"))  # EXECUTE
+            if time.monotonic() > deadline:  # the read itself ate the budget: skip the LLM call
+                return False
+            ev = evidence[-1]
+            verdicts, notes = self._score(ev, bs, hyps, ctx)  # SCORE
+            bs.update(verdicts, ev.id, self._damp(ev, evidence, hyps), **notes)  # UPDATE
+            return time.monotonic() <= deadline  # a late answer must not report "confident"
 
         # DRAFT + PRIOR
         first = self._draft(ctx, hyps)
@@ -156,17 +171,26 @@ class Controller:
                 if planner is not None and len(untested) > 1:
                     pick, record = planner.choose(untested, bs, hyps)
                     plans.append({"evidence": f"E{len(evidence) + 1}", **record})
-                hyp = hyps[pick]
-                tested.add(hyp.id)
-                evidence.append(self._execute(hyp, f"E{len(evidence) + 1}"))  # EXECUTE
-                if time.monotonic() > deadline:  # the read itself ate the budget: skip the LLM call
-                    return finish("budget", low=True)
-                ev = evidence[-1]
-                verdicts, notes = self._score(ev, bs, hyps, ctx)  # SCORE
-                bs.update(verdicts, ev.id, self._damp(ev, evidence, hyps), **notes)  # UPDATE
-                if time.monotonic() > deadline:  # a late answer must not report "confident"
+                if not check(hyps[pick]):
                     return finish("budget", low=True)
                 decision = bs.decide()  # DECIDE
+                if decision == "stop" and cfg.devils_advocate and challenge is None:
+                    rival = self._rival(bs, hyps, evidence)
+                    if rival is not None and len(evidence) < cfg.max_reads:
+                        leader = bs.ranked()[0][0]
+                        challenge = {
+                            "leader": leader,
+                            "rival": rival,
+                            "evidence": f"E{len(evidence) + 1}",
+                            "leader_after": None,  # both stay None if the time runs out before it counts
+                            "held": None,
+                        }
+                        bs.revive(rival)  # a pruned rival must be in play for its own read to count
+                        if not check(hyps[rival]):
+                            return finish("budget", low=True)
+                        decision = bs.decide()
+                        challenge["leader_after"] = bs.ranked()[0][0]
+                        challenge["held"] = decision == "stop" and challenge["leader_after"] == leader
                 if decision == "stop":
                     return finish("confident")
                 # A low belief with rivals still untested just means we haven't looked yet;
@@ -184,6 +208,15 @@ class Controller:
             bs.add_hypotheses([h.id for h in new], {h.id: self._prior(h, ctx) for h in new})
             rehyps += 1
             rounds += 1
+
+    @staticmethod
+    def _rival(bs: BeliefState, hyps: dict[str, HypothesisSpec], evidence: list[Evidence]) -> str | None:
+        """Devil's advocate: the guess M2 believes most after its leader, skipping any whose test already
+        ran (for it or for another guess). Pruned guesses count: a read aimed at the leader can push a rival
+        out without ever looking where the rival points. None when every rival's test has run."""
+        ran = {e.command for e in evidence}
+        ranked = [h for h, _ in bs.ranked() if h != H0]
+        return next((h for h in ranked[1:] if hyps[h].test not in ran), None)
 
     def _draft(self, ctx: DiagContext, hyps: dict[str, HypothesisSpec]) -> list[HypothesisSpec]:
         """New hypotheses that repeat nothing already tried; ids carry on from the last round."""

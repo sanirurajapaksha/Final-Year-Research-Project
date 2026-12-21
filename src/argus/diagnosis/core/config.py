@@ -25,6 +25,7 @@ SWEEP_LOGS_SWITCH = "ARGUS_M2_SWEEP_LOGS"  # on: the sweep also reads the errors
 JUDGE_ANSWER_SWITCH = "ARGUS_M2_JUDGE_ANSWER"  # on: the top hypothesis is stated as an RCA judge checks it
 BALANCED_SCORING_SWITCH = "ARGUS_M2_BALANCED_SCORING"  # on: mirror-image weights, quoted LLM verdicts
 EIG_SWITCH = "ARGUS_M2_EIG"  # on: PLAN runs the most telling read, in the versions whose use_eig is set
+DEVILS_ADVOCATE_SWITCH = "ARGUS_M2_DEVILS_ADVOCATE"  # on: before the first stop, a rival's own read runs
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -111,6 +112,10 @@ class DiagnosisConfig:
     # best tells the hypotheses apart instead of the favourite's. None reads ARGUS_M2_EIG (off unless set),
     # so today's runs and the demo keep the old order; use_eig, a preset flag, says which versions use it.
     plan_by_eig: bool | None = None
+    # Devil's advocate: before its first stop, M2 runs the test of the strongest rival whose test hasn't
+    # run, and stops only if its leader still stands. None reads ARGUS_M2_DEVILS_ADVOCATE (off unless set).
+    # Every version of M2 gets it, so its effect is measured on its own: not a preset flag.
+    devils_advocate: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -136,6 +141,8 @@ class DiagnosisConfig:
             object.__setattr__(self, "balanced_scoring", _switch_on(BALANCED_SCORING_SWITCH))
         if self.plan_by_eig is None:
             object.__setattr__(self, "plan_by_eig", _switch_on(EIG_SWITCH))
+        if self.devils_advocate is None:
+            object.__setattr__(self, "devils_advocate", _switch_on(DEVILS_ADVOCATE_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")

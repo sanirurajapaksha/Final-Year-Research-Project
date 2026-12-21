@@ -30,6 +30,7 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_BALANCED_SCORING` | today's verdict weights and score prompt | `on`: mirror-image verdict weights capped at 5, a quote from the output for every support or refute, the case for and against each hypothesis, a mixed hypothesis order and less weight for a repeat read of one place (see Scoring below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_EIG` | M2 runs its favourite's read first | `on`: in the versions whose `use_eig` is set (`A3`, `A4`, `ach_rca`, `A5-hop`), M2 runs the read that best tells its hypotheses apart (see Planning below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_DEVILS_ADVOCATE` | M2 stops as soon as its stop rule is met | `on`: before it stops for the first time, M2 runs the test of its strongest rival, once (see Devil's advocate below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. `use_eig` counts only with `ARGUS_M2_EIG=on`: without it, `A2` and `A3` run the same.
 
@@ -42,11 +43,13 @@ With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_
 | `start` | the time, `blocked` (how many commands M3 had blocked: 0 for a first diagnosis), the model, the prompt versions and the config (version of M2, namespace, flags) |
 | `sweep` | with the sweep on: the namespace, its reads (`command`, `ok`, `note`), its lines `now` and `past`, and `changes` (deployments changed since they were created) |
 | `hypothesis` | one per guess: component, layer, fault, test, expected output, source |
-| `init`, `update`, `rehypothesize` | the beliefs after the step and the `leader`, the guess M2 believes most (`H0`: none of them). After the first step also `leader_before` and `switched` |
+| `init`, `update`, `rehypothesize`, `revive` | the beliefs after the step and the `leader`, the guess M2 believes most (`H0`: none of them). After the first step also `leader_before` and `switched` |
 | `update` | one per read: the read (`evidence`, `command`, `ok`), the guess it tested (`hyp_id`, `tested_component`), `tests` (`leader` or `rival`), `leader_verdict` (what the read said about the leader) and every guess's grade |
 | `plan` | with `ARGUS_M2_EIG=on`, just before the read it chose: why that read (see Planning below) |
+| `revive` | with `ARGUS_M2_DEVILS_ADVOCATE=on`, when the rival to check had been pruned: `revived`, the rival put back in play |
+| `devils_advocate` | with `ARGUS_M2_DEVILS_ADVOCATE=on`, just after the rival's read: the `leader`, the `rival`, the read (`evidence`), `leader_after` and `held` (whether M2 still stopped on the same leader) |
 | `llm_call` | one per model call in the loop: task, prompt version and hash, tokens, status |
-| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals` |
+| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals`, and with devil's advocate `challenged_rival` and `challenge_held` |
 
 A run that keeps a wrong first leader is anchored. Whether the first leader was wrong needs SREGym's answer, so the scoring script decides that, not M2. The fix, report and answer calls after the loop are not in the trajectory; the agent's run log counts every M2 model call.
 
@@ -153,3 +156,14 @@ The gain needs, for each planned read and each hypothesis, how likely the read i
 - Without the model, or for a pair the model leaves out, a table gives them: 0.9 for a read's own hypothesis (or one with the same command), 0.2 when the hypothesis is about another component, and for another fault of the same component a value from how that fault shows in Kubernetes (`SHOWS`: a crash loop empties a Service's endpoints, 0.7, but leaves the env alone, 0.1). The cause being none of them (H0) gets 0.3. These are rough values, not fitted.
 
 Ties keep the old order, so the favourite still goes first when its own read tells the guesses apart best, and a round with one untested hypothesis needs no plan. Each choice is a `plan` line in the trajectory, just before the read it chose: the read chosen, the favourite, the gain of every candidate in bits, and whether the predictions came from the model, the rules or both. Since the version flag still decides, `A2` (no EIG) and `A3` (EIG) now differ when the switch is on.
+
+## Devil's advocate
+
+With `ARGUS_M2_DEVILS_ADVOCATE=on`, M2 checks its strongest rival before it stops. The stop rule can be met by one read aimed at the favourite: when the read is graded as support for the favourite and as a refute of every rival, M2 is confident without ever having looked where a rival points. If that one grading was wrong, M2 has locked onto its first idea. That is anchoring, the failure the benchmark report in `M2_context/research` names as the main one of today's agents.
+
+So the first time M2 would stop, it first runs one more read: the test of the guess it believes most after its leader, among those whose test hasn't run. Pruned guesses count, since a read aimed at the leader can push a rival out without looking where the rival points; a pruned rival is put back in play so its own read can count (a `revive` line). Every guess in play is graded on that read, as usual. Then:
+
+- If M2 would still stop on the same leader, it stops, and the leader has `held`.
+- If the rival's read shook the leader, M2 carries on as usual: more reads, new guesses, or a low-confidence answer when there's nothing left to test. If the rival now leads by enough to stop, M2 stops on the rival.
+
+It checks once per diagnosis, so it costs at most one read, and none when the read budget is spent or every rival's test has run. Every version of M2 gets it, so it is not a preset flag; `greedy` has no rivals, so it changes nothing there. The trajectory's `devils_advocate` line and the finish line's `challenged_rival` and `challenge_held` let the scoring script count how often the check overturned a stop and whether it was right to.

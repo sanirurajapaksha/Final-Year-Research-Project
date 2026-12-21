@@ -42,9 +42,10 @@ def no_judge_answer_from_the_shell(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_reasoning_switches_from_the_shell(monkeypatch):
-    """M2's unit tests turn on balanced scoring and EIG planning only where a test asks for it."""
+    """M2's unit tests turn on balanced scoring, EIG planning and devil's advocate only where a test asks."""
     monkeypatch.delenv("ARGUS_M2_BALANCED_SCORING", raising=False)
     monkeypatch.delenv("ARGUS_M2_EIG", raising=False)
+    monkeypatch.delenv("ARGUS_M2_DEVILS_ADVOCATE", raising=False)
 
 
 @pytest.fixture

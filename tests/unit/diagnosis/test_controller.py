@@ -109,7 +109,8 @@ def test_deadline_crossed_by_scoring_is_not_confident(monkeypatch):
 
     class SlowLLM(FakeLLM):
         def structured(self, task, schema, **variables):
-            clock["now"] += 2  # the score call takes longer than the whole budget
+            if task == "score":  # only the grading is slow: the draft (rules) and the read are in time
+                clock["now"] += 2  # the score call takes longer than the whole budget
             return super().structured(task, schema, **variables)
 
     llm = SlowLLM(
@@ -117,6 +118,7 @@ def test_deadline_crossed_by_scoring_is_not_confident(monkeypatch):
     )
     reads = FakeReadExecutor({FRONTEND_DEPLOYMENT: "env: CART_ADDR missing"})
     result = Controller(config=DiagnosisConfig(wall_clock_s=1), llm=llm, reads=reads).run(CTX)
+    assert reads.calls == [FRONTEND_DEPLOYMENT] and llm.usage["calls"] == 1  # it got as far as grading
     assert result.report.stop_reason == "budget" and result.report.low_confidence
 
 
