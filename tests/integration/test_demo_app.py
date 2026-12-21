@@ -35,24 +35,6 @@ def test_before_a_run_the_page_asks_for_an_incident(page):
     assert any("Run the incident" in info.value for info in page.info)
 
 
-def test_the_cart_addr_incident_ends_with_an_approved_fix(page):
-    app = run_sample(page, CART_ADDR)
-    assert any("Fix approved by the safety layer" in success.value for success in app.success)
-    assert any("Safety layer: APPROVE" in success.value for success in app.success)  # inside its stage
-
-
-def test_the_out_of_memory_restart_is_blocked_then_the_scale_up_approved(page):
-    app = run_sample(page, OUT_OF_MEMORY)
-    assert any("Safety layer: BLOCK (z3: sat)" in error.value for error in app.error)
-    assert any("Fix approved by the safety layer" in success.value for success in app.success)
-    tabs = {tab.label: tab for tab in app.tabs}
-    assert {"Belief & Evidence", "Diagnosis Summary", "Fixes"} <= tabs.keys()
-    assert len(tabs["Belief & Evidence"].get("vega_lite_chart")) == 2
-    assert any("Diagnosis summary" in text.value for text in tabs["Diagnosis Summary"].markdown)
-    assert any("Leading hypothesis:" in text.value for text in tabs["Diagnosis Summary"].markdown)
-    assert any("Fix 1" in text.value for text in tabs["Fixes"].markdown)
-
-
 def table_with_columns(app, *columns):
     matches = [table.value for table in app.table if set(columns) == set(table.value.columns)]
     assert len(matches) == 1

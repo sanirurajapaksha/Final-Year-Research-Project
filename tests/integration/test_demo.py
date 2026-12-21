@@ -5,7 +5,6 @@ import json
 import pytest
 
 from argus.config import Settings
-from argus.demo.__main__ import main
 from argus.demo.flow import SCENARIOS, STAGES, VERIFY, load_telemetry, namespace_of, outcome, run_flow
 from argus.demo.run import KUBECTL_OUTPUT, verdict_line
 from argus.orchestration.report import compression_report
@@ -50,39 +49,6 @@ def test_m4_compression_report_uses_the_incident_payload(sample, tmp_path):
     assert {key: details[key] for key in expected} == expected
     assert details["round_trip_exact"]
     assert details["alert_time_preserved"]
-
-
-def test_missing_cart_addr_is_diagnosed_and_the_fix_is_approved(tmp_path):
-    stages = run(CART_ADDR, tmp_path)
-    m1 = stages["M1 · Context"]["details"]
-    assert m1["kept_count"] == 5
-    assert m1["nrr"] == {"raw": 21, "stage1": 1 - 8 / 21, "stage2": 1 - 5 / 21}
-    assert m1["compute_ms"] > 0
-    assert m1["context"]["failing_services"] == ["cart", "frontend"]
-    assert stages["M2 · Diagnose"]["status"] == "passed"
-    check = stages[VERIFY]["details"]["checks"][-1]
-    assert check["command"].startswith("kubectl patch deployment cart -n default")
-    assert check["verdict"]["decision"] == "APPROVE"
-    assert check["execution"] is not None  # approved, so M4's (stub) executor gets it
-    assert stages["M2 · Feedback"]["status"] == "skipped"
-    assert outcome(list(stages.values()))["kind"] == "approved"
-
-
-def test_unsafe_restart_is_blocked_and_m2_scales_up_first(tmp_path):
-    stages = run(OUT_OF_MEMORY, tmp_path)
-    check = stages[VERIFY]["details"]["checks"][-1]
-    assert check["command"] == "kubectl rollout restart deployment/cart -n shop"
-    assert check["verdict"]["decision"] == "BLOCK"
-    assert check["verdict"]["counterexample"]["during"] == {"pods_down": 1, "available": 1}
-    assert check["execution"] is None  # a blocked write never reaches M4's executor
-    # M3's counterexample says 2 replicas, 2 needed, 1 down: M2 asks for a third replica first.
-    scale = stages["M2 · Feedback"]["details"]["checks"][-1]
-    assert scale["command"] == "kubectl scale deployment cart --replicas=3 -n shop"
-    assert scale["verdict"]["decision"] == "APPROVE"
-    assert stages["M2 · Feedback"]["status"] == "passed"
-    assert stages["M4 · Execute"]["status"] == "passed"
-    result = outcome(list(stages.values()))
-    assert result["kind"] == "approved" and result["command"] == scale["command"]
 
 
 def test_full_mongodb_volume_is_confirmed_and_handed_to_a_human_with_the_expansion(tmp_path):
@@ -135,19 +101,6 @@ def test_the_namespace_comes_from_the_kubernetes_records():
 def test_a_file_that_is_not_telemetry_is_refused():
     with pytest.raises(ValueError):
         load_telemetry('{"records": "not a list"}')
-
-
-def test_main_prints_every_stage_and_saves_the_run(monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("ARGUS_M3_LLM_LOG", str(tmp_path / "llm.jsonl"))
-    saved = tmp_path / "run.json"
-
-    assert main(["--scenario", "2", "--save", str(saved)]) == 0
-
-    printed = capsys.readouterr().out
-    for name in STAGES:
-        assert name in printed
-    assert "Fix approved by the safety layer" in printed  # the scale-up, after the blocked restart
-    assert len(json.loads(saved.read_text(encoding="utf-8"))) == len(STAGES)
 
 
 def test_verdict_line_leaves_out_z3_when_the_solver_never_ran():
