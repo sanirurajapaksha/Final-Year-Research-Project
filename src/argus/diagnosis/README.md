@@ -27,6 +27,7 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_TRAJECTORY` | no step-by-step log | `on`: each diagnosis logs every step of the loop (see Trajectory below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace and the nodes, volumes and network policies under it itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_SWEEP_LOGS` | the sweep reads no logs | `on`, with `ARGUS_M2_SWEEP=on`: the sweep also reads each workload's logs and keeps their error lines, cleaned of secrets and IP addresses (see Logs below). On without the sweep stops the run, and so does any value but on or off |
+| `ARGUS_M2_SECOND_LOOK` | each problem the sweep sees counts at once | `on`, with `ARGUS_M2_SWEEP=on`: when some component's every problem began only moments ago, M2 waits and sweeps again, and what is gone by then is past only (see Second look below). Can add up to 3.5 minutes. On without the sweep stops the run, and so does any value but on or off |
 | `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_BALANCED_SCORING` | today's verdict weights and score prompt | `on`: mirror-image verdict weights capped at 5, a quote from the output for every support or refute, the case for and against each hypothesis, a mixed hypothesis order and less weight for a repeat read of one place (see Scoring below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_EIG` | M2 runs its favourite's read first | `on`: in the versions whose `use_eig` is set (`A3`, `A4`, `ach_rca`, `A5-hop`), M2 runs the read that best tells its hypotheses apart (see Planning below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
@@ -41,7 +42,7 @@ With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_
 | Line | What it holds |
 |---|---|
 | `start` | the time, `blocked` (how many commands M3 had blocked: 0 for a first diagnosis), the model, the prompt versions and the config (version of M2, namespace, flags) |
-| `sweep` | with the sweep on: the namespace, its reads (`command`, `ok`, `note`), its lines `now` and `past`, and `changes` (deployments changed since they were created) |
+| `sweep` | with the sweep on: the namespace, its reads (`command`, `ok`, `note`), its lines `now` and `past`, and `changes` (deployments changed since they were created). With `ARGUS_M2_SECOND_LOOK=on` also `second_look`: `after_s` (how long after the first sweep the second ran; 0 when none was needed), `checked` (the problems it looked at again) and `passed` (the past lines they became) |
 | `hypothesis` | one per guess: component, layer, fault, test, expected output, source |
 | `init`, `update`, `rehypothesize`, `revive` | the beliefs after the step and the `leader`, the guess M2 believes most (`H0`: none of them). After the first step also `leader_before` and `switched` |
 | `update` | one per read: the read (`evidence`, `command`, `ok`), the guess it tested (`hyp_id`, `tested_component`), `tests` (`leader` or `rival`), `leader_verdict` (what the read said about the leader) and every guess's grade |
@@ -113,6 +114,18 @@ The sweep also builds the write that undoes what it saw (`loop/repairs.py`), fro
 | Any of the above on a StatefulSet | `kubectl scale statefulset` / `kubectl patch statefulset` | no: handed to a person |
 
 A node that is not ready, a node affinity no node meets, pods too big for any node, and storage get no command: each needs a person's choice. A taint or label goes into a command only when it is made of the characters Kubernetes allows in one, so it can't break the command's quotes. M3 reads a `kubectl patch deployment` with its LLM formulation step; whether it classes a tolerations or nodeSelector patch as a pod-template change (checked like a rolling restart) is not yet checked against M3 itself. The repairs are in the trajectory's `sweep` event.
+
+### Second look
+
+With `ARGUS_M2_SECOND_LOOK=on` as well, M2 checks that a problem which just began is still there a little later (`loop/second_look.py`). Some trouble passes on its own: SREGym's noise (on with its `--noise` option) kills a random pod, slows one by about half a second or drops half its packets, each for 2 minutes, every 5 minutes; in production a deploy or a network blip does the same. The sweep already reports a replaced pod, old restarts and old warnings as past. What one look can't tell apart is a problem that began a minute ago and is still going: a burst of noise looks just like a fault injected a minute ago. Time does: noise is over within 2 minutes, a fault stays. It is the same idea as an alert rule that must hold for some minutes before it fires.
+
+- **New:** a problem whose evidence began less than 150 s ago. Two kinds say when they began: a workload's errors logged now (from the first of them) and pods up but not ready (from their `Ready` condition's change).
+- **When M2 looks again:** only when every problem now on some component is new. Then the sweep alone can't say whether that component is a suspect. A component with any older problem is a suspect either way.
+- **How long it waits:** until the newest problem would be over if it passes, plus a minute, counted from the first sweep: `150 - its age + 60` seconds, at most 210. Then the whole sweep runs again.
+- **Lasts or passed:** a component's new problems last when the second sweep still sees a problem now on it: pods not ready or worse, or an error in its logs logged in the last 60 s. Otherwise they become past lines (`geo: past only, gone at a second look 2m later: error in its logs: ...`); the warnings that counted only because of them pass too, and the component's repair is dropped. A component the second sweep couldn't read keeps its problems.
+- **Not judged:** problems that were not new, and what the second sweep sees for the first time (it would need a second look of its own).
+- **Cost:** a fault injected just before M2 starts is new too, so a run with the switch on can wait up to 3.5 minutes before the first guess.
+- **Limits:** a fault that logs an error less often than once a minute reads as passed; noise that hits the same component again during the second sweep reads as lasting; an error that also showed in an earlier burst within the 10-minute log window counts from that burst, so it isn't new. M2 never reads Chaos Mesh's own objects, which name the noise: that would read the benchmark's machinery, not the cluster.
 
 ## Answer
 

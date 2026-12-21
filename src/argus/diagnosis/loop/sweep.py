@@ -93,6 +93,12 @@ class Finding:
     now: bool  # wrong now; False: only in the past (healthy now, or a warning seen long ago), or harmless
     rank: int = 5  # lower is worse; orders the lines
     about: str = ""  # the object it is about when that isn't the component, e.g. a network policy's name
+    # For the second look (loop/second_look.py): how long ago the problem began and its evidence was last
+    # seen, when the reads say; and whether it is a problem now only while another one on its component is
+    # (a warning event).
+    started_s: float | None = None
+    last_s: float | None = None
+    tied: bool = False
 
     def line(self) -> str:
         return f"{self.component}: {self.text}"
@@ -106,6 +112,9 @@ class SweepReport:
     at: datetime
     reads: list[dict] = field(default_factory=list)  # {"what", "command", "ok", "note"}
     findings: list[Finding] = field(default_factory=list)  # worst first, already capped
+    uncapped: list[Finding] = field(default_factory=list)  # every finding, before the cap
+    logs_read: set[str] = field(default_factory=set)  # workloads whose logs were read
+    second_look: dict | None = None  # what the second look checked and what passed (loop/second_look.py)
     statuses: dict[str, str] = field(default_factory=dict)  # workload -> its worst pod state, or Running
     replicas: dict[str, int] = field(default_factory=dict)  # workload -> desired replicas
     names: list[str] = field(default_factory=list)  # every workload and service in the namespace
@@ -168,6 +177,7 @@ class SweepReport:
             "past": [f.line() for f in self.findings if not f.now],
             "changes": self.changes,
             "repairs": {c: r.model_dump() for c, r in self.repairs.items()},
+            **({"second_look": self.second_look} if self.second_look is not None else {}),
         }
 
 
@@ -221,6 +231,7 @@ def run_sweep(
     if logs:  # ARGUS_M2_SWEEP_LOGS: the errors in each workload's own logs
         found += log_findings(reads, namespace, pods, found, report, _ip_names(services, pods))
     report.repairs = repairs_for(found, pods, nodes, workloads, namespace)
+    report.uncapped = list(found)
     report.findings = _capped(found)
     report.names = _unique([*(w.name for w in workloads), *(p.owner for p in pods), *_names(services)])
     node_names = {n.name for n in nodes}
@@ -286,6 +297,7 @@ class _Pod:
     restarted: str = ""  # the container whose previous run ended last; "" when none has restarted
     ran: bool = False  # a container is running or has run, so there are logs to read
     ip: str = ""  # its pod IP: an error naming this address is about this pod's workload
+    unready_s: float | None = None  # how long ago its Ready condition turned False, when it is not ready
 
 
 def _pod(item: dict, now: datetime) -> _Pod | None:
@@ -305,6 +317,7 @@ def _pod(item: dict, now: datetime) -> _Pod | None:
     last = [terminated for _, terminated in ended]
     problem, detail = _pod_problem(status, states)
     scheduled = next((c for c in status.get("conditions") or [] if c.get("type") == "PodScheduled"), {})
+    ready = next((c for c in status.get("conditions") or [] if c.get("type") == "Ready"), {})
     node_affinity = (spec.get("affinity") or {}).get("nodeAffinity") or {}
     required = node_affinity.get("requiredDuringSchedulingIgnoredDuringExecution") or {}
     return _Pod(
@@ -345,6 +358,7 @@ def _pod(item: dict, now: datetime) -> _Pod | None:
         restarted=ended[-1][0] if ended else "",
         ran=bool(ended) or any({"running", "terminated"} & set(s.get("state") or {}) for s in states),
         ip=status.get("podIP") or "",
+        unready_s=_age(ready.get("lastTransitionTime"), now) if ready.get("status") == "False" else None,
     )
 
 
@@ -414,7 +428,10 @@ def _pod_findings(pods: list[_Pod], changed: set[str], report: SweepReport) -> l
             if worst.detail and worst.problem != "CrashLoopBackOff":  # its message is only kubelet's back-off
                 text += f"; {_short(worst.detail)}"
             text += history
-            found.append(Finding(owner, worst.problem or "NotReady", text, True, _pod_rank(worst.problem)))
+            finding = Finding(owner, worst.problem or "NotReady", text, True, _pod_rank(worst.problem))
+            if all(p.problem == "NotReady" and p.unready_s is not None for p in bad):
+                finding.started_s = max(p.unready_s for p in bad)  # up, but failing its readiness probe
+            found.append(finding)
         elif crashing:  # up right now, but restarting again and again: a crash or a failing liveness probe
             report.statuses[owner] = "Restarting"
             found.append(Finding(owner, "restarting", f"restarting now{history}", True, 0))
@@ -671,7 +688,7 @@ def _event_findings(
         text = f"{reason} warning x{g['count']}, {when}: {_short(g['message'])}"
         if not now_:
             text = f"past only: {text}" + ("; healthy now" if recent else "")
-        found.append(Finding(component, reason, text, now_, 9 if now_ else 21))
+        found.append(Finding(component, reason, text, now_, 9 if now_ else 21, tied=True))
     return found
 
 

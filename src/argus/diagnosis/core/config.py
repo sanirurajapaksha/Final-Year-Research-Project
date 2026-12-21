@@ -26,6 +26,7 @@ JUDGE_ANSWER_SWITCH = "ARGUS_M2_JUDGE_ANSWER"  # on: the top hypothesis is state
 BALANCED_SCORING_SWITCH = "ARGUS_M2_BALANCED_SCORING"  # on: mirror-image weights, quoted LLM verdicts
 EIG_SWITCH = "ARGUS_M2_EIG"  # on: PLAN runs the most telling read, in the versions whose use_eig is set
 DEVILS_ADVOCATE_SWITCH = "ARGUS_M2_DEVILS_ADVOCATE"  # on: before the first stop, a rival's own read runs
+SECOND_LOOK_SWITCH = "ARGUS_M2_SECOND_LOOK"  # on: a problem only minutes old is swept again before it counts
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -97,6 +98,11 @@ class DiagnosisConfig:
     # (loop/logs.py). A separate switch because SREGym's run log keeps every read's raw output. None reads
     # ARGUS_M2_SWEEP_LOGS (off unless set). On without the sweep stops the run. Not a preset flag.
     sweep_logs: bool | None = None
+    # With the sweep: when some component's every problem began only moments ago (new errors in its logs,
+    # pods newly not ready), wait until a passing one (noise, a blip) would be over and sweep again; what
+    # is gone by then is past only (loop/second_look.py). Costs up to 3.5 minutes when it waits. None reads
+    # ARGUS_M2_SECOND_LOOK (off unless set). On without the sweep stops the run. Not a preset flag.
+    second_look: bool | None = None
     # State the top hypothesis the way an RCA judge checks it (loop/answer.py): the kind, name and
     # namespace of the origin, what is wrong with its exact values, and its effect without naming other
     # components. It replaces the report. None reads ARGUS_M2_JUDGE_ANSWER (off unless set). It changes
@@ -135,6 +141,10 @@ class DiagnosisConfig:
             object.__setattr__(self, "sweep_logs", _switch_on(SWEEP_LOGS_SWITCH))
         if self.sweep_logs and not self.sweep:  # the logs are read by the sweep: alone they'd be lost
             raise ValueError(f"{SWEEP_LOGS_SWITCH} reads logs during the sweep: turn {SWEEP_SWITCH} on too")
+        if self.second_look is None:
+            object.__setattr__(self, "second_look", _switch_on(SECOND_LOOK_SWITCH))
+        if self.second_look and not self.sweep:  # it looks again at what the sweep saw
+            raise ValueError(f"{SECOND_LOOK_SWITCH} sweeps a second time: turn {SWEEP_SWITCH} on too")
         if self.judge_answer is None:
             object.__setattr__(self, "judge_answer", _switch_on(JUDGE_ANSWER_SWITCH))
         if self.balanced_scoring is None:

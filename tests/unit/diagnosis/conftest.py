@@ -30,8 +30,10 @@ def no_trajectory_from_the_shell(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_sweep_from_the_shell(monkeypatch):
-    """M2's unit tests sweep a namespace only where a test asks for it."""
+    """M2's unit tests sweep a namespace, read logs or look twice only where a test asks for it."""
     monkeypatch.delenv("ARGUS_M2_SWEEP", raising=False)
+    monkeypatch.delenv("ARGUS_M2_SWEEP_LOGS", raising=False)
+    monkeypatch.delenv("ARGUS_M2_SECOND_LOOK", raising=False)
 
 
 @pytest.fixture(autouse=True)

@@ -119,6 +119,7 @@ def to_events(
                 "generator": cfg.generator,
                 "sweep": cfg.sweep,
                 "sweep_logs": cfg.sweep_logs,
+                "second_look": cfg.second_look,
                 "judge_answer": cfg.judge_answer,
                 "balanced_scoring": cfg.balanced_scoring,
                 "plan_by_eig": cfg.plan_by_eig,  # with use_eig: PLAN by information gain

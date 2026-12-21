@@ -1,7 +1,8 @@
 """M2 entry point: M1's SemanticContext in, ranked hypotheses and proposed actions out.
 
 diagnose() is the only place M2's internal models are turned into the shared contracts:
-SWEEP (sweep, if ARGUS_M2_SWEEP is on) -> ADAPT (context_adapter) -> loop (controller) -> convert (here),
+SWEEP (sweep, if ARGUS_M2_SWEEP is on; second_look, if ARGUS_M2_SECOND_LOOK is on too) ->
+ADAPT (context_adapter) -> loop (controller) -> convert (here),
 where REPORT (report), or ANSWER (answer) if ARGUS_M2_JUDGE_ANSWER is on, words the top hypothesis.
 diagnose_report() runs the same thing and returns plain data for the dashboard.
 """
@@ -24,6 +25,7 @@ from argus.diagnosis.loop.controller import Controller, LoopResult
 from argus.diagnosis.loop.llm_fixer import FixProposer
 from argus.diagnosis.loop.report import ReportWriter, top_verdicts
 from argus.diagnosis.loop.scorer import RuleScorer
+from argus.diagnosis.loop.second_look import second_look
 from argus.diagnosis.loop.sweep import run_sweep
 from argus.diagnosis.loop.trajectory import live_path, run_and_save
 from argus.diagnosis.ports.base import LLMClient, ReadExecutor
@@ -104,6 +106,8 @@ def _run(
     # SWEEP (ARGUS_M2_SWEEP): M2's own first look at the namespace, added to M1's context; with
     # ARGUS_M2_SWEEP_LOGS, the errors in each workload's logs too.
     swept = run_sweep(controller.reads, cfg.namespace, logs=bool(cfg.sweep_logs)) if cfg.sweep else None
+    if swept is not None and cfg.second_look:  # ARGUS_M2_SECOND_LOOK: is what just began still there?
+        swept = second_look(controller.reads, swept, logs=bool(cfg.sweep_logs))
     if swept is not None:
         context = swept.merge(context)
     ctx = adapt(context, cfg.namespace, scheme="hop" if cfg.graph_priors == "hop" else "almanac")
