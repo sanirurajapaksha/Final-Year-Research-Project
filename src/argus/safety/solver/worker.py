@@ -1,6 +1,6 @@
 """Solver worker, run only as a separate process by sandbox.py:
 
-    python -m argus.safety.worker < request.json
+    python -m argus.safety.solver.worker < request.json
 
 Reads one request as JSON on stdin, prints one result as JSON on stdout, exits 0.
 On any error it prints the error to stderr and exits 2; the sandbox treats that as "no result".
@@ -10,7 +10,7 @@ It imports only the compiler (not the rest of Argus) to keep start-up small.
 import json
 import sys
 
-from argus.safety.compiler import solve
+from argus.safety.solver.compiler import solve
 
 
 def main() -> int:

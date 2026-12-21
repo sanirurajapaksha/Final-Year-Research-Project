@@ -2,17 +2,23 @@ import os
 
 import pytest
 
-from argus.safety import sandbox
+from argus.safety.solver import sandbox
 
 REQUEST = {
-    "action": {
-        "verb": "scale",
-        "kind": "deployment",
-        "name": "geo",
-        "namespace": "hr",
-        "params": {"replicas": 1},
-    },
-    "facts": {"replicas": 3, "min_replicas": 2},
+    "touched": [{"object": "Deployment hr/geo", "protected": False}],
+    "used": [],
+    "workloads": [
+        {
+            "object": "Deployment hr/geo",
+            "replicas_before": 3,
+            "replicas_after": 1,
+            "min_replicas": 2,
+            "ready_before": 3,
+            "ready_deleted": 0,
+            "template_changed": False,
+            "max_unavailable": 1,
+        }
+    ],
     "timeout_ms": 2000,
 }
 

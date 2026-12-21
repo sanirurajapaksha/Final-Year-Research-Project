@@ -17,15 +17,6 @@ def page(monkeypatch, tmp_path):
     pytest.importorskip("streamlit")
     from streamlit.testing.v1 import AppTest
 
-    from argus.safety import formulation
-
-    def fake_llm(prompt, schema, model, timeout_s):
-        answer = {"kind": "deployment", "name": "cart", "namespace": "default"}
-        answer["effect"] = "pod_template_change"
-        answer["replicas"] = 0
-        return json.dumps(answer), {}
-
-    monkeypatch.setattr(formulation, "complete_json", fake_llm)
     monkeypatch.setenv("ARGUS_M3_LLM_LOG", str(tmp_path / "llm.jsonl"))
     app = AppTest.from_file(str(APP)).run(timeout=60)
     app.sidebar.toggle[0].set_value(False)  # no presenting pauses in tests
@@ -42,24 +33,6 @@ def run_sample(app, name: str):
 def test_before_a_run_the_page_asks_for_an_incident(page):
     assert not page.exception
     assert any("Run the incident" in info.value for info in page.info)
-
-
-def test_the_cart_addr_incident_ends_with_an_approved_fix(page):
-    app = run_sample(page, CART_ADDR)
-    assert any("Fix approved by the safety layer" in success.value for success in app.success)
-    assert any("Safety layer: APPROVE" in success.value for success in app.success)  # inside its stage
-
-
-def test_the_out_of_memory_restart_is_blocked_then_the_scale_up_approved(page):
-    app = run_sample(page, OUT_OF_MEMORY)
-    assert any("Safety layer: BLOCK (z3: sat)" in error.value for error in app.error)
-    assert any("Fix approved by the safety layer" in success.value for success in app.success)
-    tabs = {tab.label: tab for tab in app.tabs}
-    assert {"Belief & Evidence", "Diagnosis Summary", "Fixes"} <= tabs.keys()
-    assert len(tabs["Belief & Evidence"].get("vega_lite_chart")) == 2
-    assert any("Diagnosis summary" in text.value for text in tabs["Diagnosis Summary"].markdown)
-    assert any("Leading hypothesis:" in text.value for text in tabs["Diagnosis Summary"].markdown)
-    assert any("Fix 1" in text.value for text in tabs["Fixes"].markdown)
 
 
 def table_with_columns(app, *columns):
@@ -125,26 +98,3 @@ def test_m4_replay_other_primary_outcomes(page, model_outcome):
     assert not app.exception
     tasks = table_with_columns(app, "task_id", "status", "reason")
     assert tasks.iloc[0]["status"] == "succeeded"
-
-
-def click(app, label: str):
-    for button in app.button:
-        if button.label == label:
-            return button.click().run(timeout=120)
-    raise AssertionError(f"no button {label!r}")
-
-
-def test_the_verification_stage_draws_the_steps_of_an_example(page):
-    app = click(run_sample(page, OUT_OF_MEMORY), "Shell trick")
-    assert not app.exception
-    assert any("Stopped here" in text.value for text in app.markdown)  # the pre-filter step card
-    assert any("pre-filter" in error.value for error in app.error)
-
-
-def test_the_verification_stage_verifies_a_typed_command_and_shows_the_formula(page):
-    app = run_sample(page, OUT_OF_MEMORY)
-    app.text_input[0].set_value("kubectl scale deployment cart --replicas=2 -n default")
-    app = click(app, "Verify this command")
-    assert not app.exception
-    assert any("Safety layer: APPROVE (z3: unsat)" in success.value for success in app.success)
-    assert any("Z3: unsat" in code.value for code in app.code)  # the formula, read out

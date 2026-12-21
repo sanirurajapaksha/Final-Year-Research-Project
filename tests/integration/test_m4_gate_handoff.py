@@ -57,7 +57,7 @@ def test_real_gate_handoff_and_feedback(sample_batch, monkeypatch, recorded_gate
         executor.assert_not_called()
         assert result.executions == []
         assert verdict.z3_result is Z3Result.SAT
-        assert verdict.counterexample["after"] == {"replicas": 1}
+        assert verdict.counterexample["I1 Deployment hotel-reservation/geo"]["replicas after"] == 1
         assert diagnose.call_count == 2
         assert diagnose.call_args.kwargs["feedback"] == [verdict]
         assert diagnose.call_args.kwargs["feedback"][0] is verdict

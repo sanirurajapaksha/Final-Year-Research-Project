@@ -50,7 +50,7 @@ def run(request: dict[str, Any], timeout_s: float, memory_mb: int) -> SandboxOut
     preexec = _limit_child(timeout_s, memory_mb) if os.name == "posix" else None
     try:
         process = subprocess.run(
-            [sys.executable, "-m", "argus.safety.worker"],
+            [sys.executable, "-m", "argus.safety.solver.worker"],
             input=json.dumps(request),
             capture_output=True,
             text=True,

@@ -91,4 +91,4 @@ def test_validated_fallback_actions_still_require_gate_approval(monkeypatch, rep
         assert handled.execution.executed is False
     else:
         executor.assert_not_called()
-        assert handled.verdict.counterexample["after"] == {"replicas": 1}
+        assert handled.verdict.counterexample["I1 Deployment hotel-reservation/geo"]["replicas after"] == 1

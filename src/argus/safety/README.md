@@ -2,53 +2,79 @@
 
 **Owner:** Saniru Rajapaksha
 
-**Role in the flow:** every write command goes M2 → M4 → **M3** before it runs. APPROVE → M4's execution handler. BLOCK → the counterexample goes back to M2.
+**What it does:** checks one write command against the cluster state before the command runs, and answers APPROVE or BLOCK. A BLOCK carries the reason and, when Z3 finds one, a counterexample.
 
-**Entry point:** `gate.check(ProposedAction, snapshot=None, settings=None) -> SafetyVerdict`. Without a snapshot (until the live extractor exists) every write is blocked (fail-closed).
+**Status (21/12/2026): the whole check is wired up.** Built and tested: the pre-filter, kubectl's grammar and syntax tree (`command/`), the effects on a throwaway copy (`effects/`), rules I1–I4 with Z3 (`solver/`), `verify.py`, the command line and `gate.check`. Still empty (`raise NotImplementedError`): the older `extractor.py`, `formulation.py` and parts of `evaluate.py`. The PP1 version is on `main`.
 
-**Status (F1 slice, W1-08 + W2-02 + W2-04):** on a fixture snapshot, M3 checks
-- `kubectl scale deployment` against minimum replicas (I1) and protected namespaces (I2);
-- `kubectl delete` of a pod, PVC or namespace against protected namespaces (I2) and in-use PVCs (I4);
-- `kubectl rollout restart deployment` against minimum availability during the restart (I3) and protected namespaces (I2).
+## Entry points
+- `verify.verify(command, snapshot, copy_bin) -> Verdict`: M3's own entry point, for one command. Plain inputs, so it works with any agent's commands and can be tested on its own.
+- `verify.Verifier(snapshot, copy_bin).check(command) -> Verdict`: the same, for many commands on one running copy (starting a copy and loading the snapshot takes seconds). Call `stop()` when done.
+- `gate.check(ProposedAction, snapshot=None, settings=None) -> SafetyVerdict`: the Argus adapter. M4's execution handler and the SREGym agent call it. With no snapshot it reads one from `ARGUS_KUBE_CONTEXT` (read only) for each command.
+- `python -m argus.safety`: the command line (below).
 
-Deleting a namespace that isn't protected is blocked (fail-closed). Every other command is blocked. The protected namespaces are M3's own list in `policy.py`. Spec: `docs/functions/m3-F1-offline-gate.md`.
+The copy needs Linux (WSL works) and the `kube-apiserver` and `etcd` binaries (v1.32.5 tested), in the folder `copy_bin`, `--copy-bin` or `ARGUS_M3_COPY_BIN`. Its working folder (`ARGUS_M3_COPY_WORK`, default `argus-m3-copy` in the temp folder) is deleted and made again on every start.
 
-```bash
-python -m argus.safety "kubectl scale deployment geo --replicas=1 -n hotel-reservation" --snapshot data/fixtures/m3/snapshot_hotel_reservation.json
+## Command line
+```
+python -m argus.safety --context kind-kind --save-snapshot snap.json      # read the cluster (read only), then type commands
+python -m argus.safety --snapshot snap.json "kubectl scale deploy geo --replicas=0 -n hotel-reservation"
+```
+- One command: prints the decision, why, what it changes, any counterexample and the time per step. Exit code 0 = APPROVE, 1 = BLOCK, 2 = no snapshot.
+- No command: type one command per line; an empty line or Ctrl-D ends.
+- `--json` prints the whole verdict; `--formula` also prints what Z3 was asked.
+- A saved snapshot keeps the context's namespace and is never overwritten.
+
+## Layout
+The top level is how you call M3. Each folder is one stage of the check.
+
+```
+safety/
+  verify.py, gate.py, __main__.py, evaluate.py, policy.py
+  extractor.py, formulation.py   older steps; other team code imports them here
+  command/   read the command text (no cluster, no LLM)
+  effects/   what the command would change, worked out on a throwaway copy of the cluster
+  solver/    the Z3 formula, solved in a separate process with a time limit
 ```
 
-| Step | File | What it does | Status |
+| Stage | File | What it does | Status |
 |---|---|---|---|
-| 0 | `prefilter.py` | Syntactic checks (single kubectl command; no pipes, compound commands, substitution, `$` or `#`, redirects, interactive or stdin forms; no `exec`/`edit`/…). No LLM. | done |
-| 1 | `snapshot.py` | Looks up the target's facts in a snapshot (the format the extractor will produce). | done (fixture) |
-| — | `policy.py` | M3's own policy values: the protected namespaces. | done |
-| 1 | `extractor.py` | Read-only `kubectl get` output → snapshot (minimum from PodDisruptionBudgets). No LLM. | done (saved output; live untested) |
-| 2a | `parser.py` | Command → structured action (deterministic templates). | `scale`, `delete`, `rollout restart` |
-| 2a | `formulation.py` | LLM → typed JSON action for commands the parser doesn't support; cross-checked against the command text. | v0: `patch deployment` |
-| 2b | `compiler.py` | Action + facts → Z3 constraints; solves them. Hand-written encodings, no generated code. | I1, I2, I3, I4 |
-| 3 | `worker.py`, `sandbox.py` | Runs the compiler in a subprocess with a timeout (and CPU/memory caps on Linux). | done |
-| — | `gate.py` | Wires the steps; maps the raw result to APPROVE/BLOCK; records per-stage timings. | done |
-| — | `evaluate.py` | Runs a labelled corpus through the gate: detection and false-block rates with exact 95% CIs, latency per stage (`python -m argus.safety.evaluate CORPUS OUT --runs 5`; needs the `eval` extra). | done (corpus v0) |
+| — | `verify.py` | Runs the stages in order and maps Z3's raw answer to APPROVE or BLOCK. Hides Secret values in the effects it returns. | built |
+| — | `gate.py` | The Argus adapter. | built |
+| — | `__main__.py` | The command line. | built |
+| — | `evaluate.py` | Detection and false-block rates with exact 95% CIs on a labelled corpus. | statistics kept; the rest to rebuild |
+| — | `policy.py` | The protected namespaces. | kept |
+| 0 | `command/prefilter.py` | One plain kubectl command? No pipes, compound commands, substitution, `$` or `#`, redirects, interactive or stdin forms, `config`. No LLM. | built |
+| 0 | `command/kubectl_grammar.py` | kubectl's commands, aliases and flags. Generated by `scripts/gen_kubectl_grammar.py` from kubectl v1.32.5's help text; don't edit it by hand. | built |
+| 0 | `command/kubectl_ast.py` | Any kubectl command → a syntax tree, using that grammar. | built |
+| 0 | `command/parser.py` | The older per-verb layer: the command → what it changes. `effects/` replaces it; `verify.py` no longer calls it. | to retire |
+| 1 | `effects/cluster_copy.py` | The throwaway copy: a Kubernetes API server and etcd on 127.0.0.1, loaded from a read-only snapshot of the real cluster. | built |
+| 1 | `effects/effects.py` | What the command would change, worked out on the copy, plus the three delete rules. | built |
+| 2 | `solver/facts.py` | The effects list + the snapshot → the facts rules I1–I4 need, only for the objects the command touches. Plain Python. | built |
+| 2 | `solver/compiler.py` | Those facts → the Z3 formula for this command (Facts ∧ T ∧ ¬I), then solve it. | built |
+| 2 | `solver/worker.py`, `solver/sandbox.py` | Run the compiler in a separate process with a time limit (plus CPU and memory caps on Linux). | kept |
+| — | `extractor.py` | The cluster state → facts (older step). It stays at the top because the demo imports `argus.safety.extractor`. | to rebuild |
+| — | `formulation.py` | The LLM, only for commands the parser can't read (older step). It stays at the top because the demo's tests import `argus.safety.formulation`. | not in the current flow |
 
-**Rules**
-- Keep Z3's raw result (`sat` / `unsat` / `unknown`) separate from the gate decision (APPROVE / BLOCK).
+## Rules
+- Keep Z3's raw result (`sat` / `unsat` / `unknown`) separate from the decision (APPROVE / BLOCK).
 - On the negated safety property: `unsat` → APPROVE; `sat` → BLOCK with the counterexample; `unknown`, timeout or error → BLOCK.
 - Never `exec` or `eval` LLM output. The solver runs only in the sandboxed worker, which reads data and runs no generated code.
 - The extractor uses read-only verbs only: get, list, watch.
-- Every invariant needs tests with at least one safe and one unsafe case, plus edge cases: 0 or negative replicas, integer overflow, missing resources.
-- Time each stage separately (`common.timing.stage_timer`) and keep raw result files.
-- The CPU and memory caps need Linux or macOS. On Windows only the timeout applies; CI (Linux) tests the caps, and evaluation results record the platform they ran on.
+- Every rule needs tests with at least one safe and one unsafe case, plus edge cases: 0 or negative replicas, integer overflow, missing resources.
+- Time each step separately and keep raw result files.
+- The CPU and memory caps need Linux or macOS. On Windows only the time limit applies.
 
-**Sandbox settings** (environment variables, see `.env.example`):
+## The rules (for each object the command touches)
+- **I1** a workload (an object with `spec.replicas`) keeps at least its minimum replicas, and the count stays within 0..2^31−1.
+- **I2** nothing in `kube-system`, `kube-public` or `kube-node-lease` changes.
+- **I3** while pods go down (a rollout, deleted pods), a workload keeps at least its minimum ready pods.
+- **I4** a ConfigMap, Secret, PVC or ServiceAccount that a running pod uses isn't deleted.
+- Minimum: the one PodDisruptionBudget's `minAvailable`; with no PDB, 1 if the workload runs pods, else 0.
+- A rule already broken before the command still passes if the command doesn't make it worse.
+
+## Sandbox settings
+Environment variables, see `.env.example` (the copy's `ARGUS_M3_COPY_BIN` and `ARGUS_M3_COPY_WORK` are described above; they aren't in `.env.example` yet, which is shared):
 - `ARGUS_SOLVER_TIMEOUT_S` (default 5): wall-clock limit per check.
-- `ARGUS_SOLVER_MEMORY_MB` (default 512): address-space cap for the worker (Linux only).
-
-If every check is blocked with `worker exited with code 1: MemoryError`, the cap is too small for that machine; raise it. 256 MB was too small on Fedora.
-
-**Cluster facts.** Without a `snapshot` argument, the gate asks the extractor:
-- `ARGUS_M3_KUBECTL_OUTPUT=data/fixtures/m3/kubectl`: saved kubectl output (PP1, no cluster);
-- `ARGUS_KUBE_CONTEXT=<context>`: the live dev cluster, read-only.
-
-With neither set, every write is blocked.
+- `ARGUS_SOLVER_MEMORY_MB` (default 512): address-space cap for the worker (Linux only). 256 MB was too small on Fedora (`MemoryError`).
 
 Tests go in `tests/unit/safety/`.

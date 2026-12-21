@@ -135,7 +135,8 @@ def test_shared_context_to_diagnosis_gate_execution_and_feedback(setup, replicas
         feedback.assert_not_called()
     else:
         assert [call.args[0].command for call in executor.call_args_list] == [read]
-        assert pipeline.verdicts[0].counterexample["after"] == {"replicas": 1}
+        counterexample = pipeline.verdicts[0].counterexample
+        assert counterexample["I1 Deployment hotel-reservation/geo"]["replicas after"] == 1
         feedback.assert_called_once_with(pipeline.context, feedback=[pipeline.verdicts[0]])
         assert pipeline.feedback_diagnosis == revised
         assert pipeline.feedback_diagnosis is not revised
