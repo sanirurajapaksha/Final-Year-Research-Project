@@ -220,3 +220,30 @@ The second cause is the guess M2 believes most after the top one that meets both
 - each cause gets its own fix; a second fix that repeats the first is sent once.
 
 Anything less stays one cause, as before. The finish line records `second_cause` and `second_component`. Every version of M2 gets the switch: not a preset flag.
+
+## Measuring M2
+
+`eval/score.py` turns SREGym runs into the thesis numbers. It never touches the cluster.
+
+**Score** (`eval/score.py`):
+
+```bash
+python -m argus.diagnosis.eval.score experiments/<date>_m2_<name> --out experiments/<date>_m2_<name>/results
+```
+
+It takes SREGym results folders, and writes `report.md`, `attempts.csv` (one row per attempt) and `summary.json`. Each attempt joins SREGym's row with the first M2 run in that attempt's `m2_trajectory.jsonl`: the answer SREGym graded. Later runs in the same file are M2's answers to M3's blocks, and are only counted.
+
+- **Splits:** dev, held-out and problems not in the split each get their own section; their numbers are never pooled.
+- **Versions:** a version is the preset, the switches that were on and the model (`ach_rca +sweep +eig · rules`). An attempt with no step log is `no M2 step log`.
+- **Does M2 get it right:** the diagnosis pass rate (the judge's verdict, 0.70 by default) and the fix rate, each with its 95% Wilson interval; the mean judge score and its score per dimension (D1 where, D2 what, D3 scope); both passed.
+- **Anchoring:**
+  - **kept first favourite:** the answer is the guess that led before any read;
+  - **locked in:** kept first favourite, and the judge failed the diagnosis. This is the anchoring rate;
+  - **changed lead after a read against it:** of the reads that refuted the leader of the moment, how many handed the lead to another guess;
+  - the share of reads aimed at rivals.
+- **Cost:** mean reads, median time, mean LLM tokens, and how often two causes were named.
+- **Comparisons:** each pair of versions, on the problems both had graded. A problem passes for a version when more than half its graded attempts passed. The exact McNemar test (p) uses the problems where only one passed. The mean judge-score difference has a 95% bootstrap interval with a fixed seed. p is not corrected for the number of pairs.
+- **Not counted:** an attempt SREGym couldn't finish (a failed deploy, an incomplete run) isn't M2's failure, so neither of its stages counts. A stage that didn't run (e.g. `--stages mitigation`) isn't graded.
+- **Held-out hygiene:** only the columns in `RESULT_COLUMNS` are read from SREGym's CSV. The judge's reasoning and checklist quote the expected root cause, so they are never read, stored or printed.
+
+Everything is plain Python, with no new dependency.
