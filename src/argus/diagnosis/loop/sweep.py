@@ -1,22 +1,28 @@
 """SWEEP step: M2's own first look at the cluster, before any guess (read-only, no LLM).
 
-Four fixed reads of the app's namespace: pods; deployments, statefulsets and daemonsets; services and
-endpoints; events. Plain Python turns them into one short line per problem: the component, what is wrong,
-the exact values the reads show (memory limit, image, port, selector), and whether it is wrong now or
-was wrong only in the past. SREGym's noise (a pod killed, a delay, a burst of load) passes within
+Eight fixed reads. In the app's namespace: pods; deployments, statefulsets and daemonsets; services and
+endpoints; events; network policies; volume claims. Below it: nodes; volumes and storage classes.
+Plain Python turns them into one short line per problem: the component, what is wrong, the exact values
+the reads show (memory limit, image, port, selector, taint, storage class), and whether it is wrong now
+or was wrong only in the past. SREGym's noise (a pod killed, a delay, a burst of load) passes within
 minutes, so only what is wrong now makes a component a suspect; past trouble is reported as past.
+The checks on the app's own objects are here; those below it (nodes, where pods can go, network
+policies, storage) are in loop/below.py. With `logs` (ARGUS_M2_SWEEP_LOGS), one more read per workload
+gives the errors in its own logs, cleaned of secrets and IPs (loop/logs.py).
 
 merge() adds the lines to M1's context, so the adapter turns them into candidates like any other
 evidence: a component with a problem now counts as failing, and each such problem is one signal.
-Not read yet: nodes, network policies, storage and logs.
+Not read yet: Calico's own policies (crd.projectcalico.org).
 """
 
 import difflib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from argus.contracts import AnomalySignal, SemanticContext, ServiceNode
+from argus.diagnosis.core.models import Repair
 from argus.diagnosis.loop.context_adapter import signal_lines
 from argus.diagnosis.ports.base import ReadExecutor, guarded_run
 
@@ -25,12 +31,18 @@ READS = {
     "workloads": "kubectl get deployments,statefulsets,daemonsets -n {ns} -o json",
     "services": "kubectl get services,endpoints -n {ns} -o json",
     "events": "kubectl get events -n {ns} -o json",
+    "policies": "kubectl get networkpolicies.networking.k8s.io -n {ns} -o json",
+    "claims": "kubectl get persistentvolumeclaims -n {ns} -o json",
+    # Below the namespace: the cluster-wide objects its pods run on and store in.
+    "nodes": "kubectl get nodes -o json",
+    "volumes": "kubectl get persistentvolumes,storageclasses -o json",
 }
 RECENT_S = 180  # a warning seen this recently, on a component that is unhealthy now, is still happening
 YOUNG_S = 120  # a pod this young that is only starting was probably just replaced (noise kills pods)
 CRASH_RESTARTS, CRASH_WINDOW_S = 3, 300  # this many restarts, the last this recently: still crashing
 MAX_LINES = 12  # the sweep's lines in the context, problems now first
 PER_COMPONENT = 3  # so one noisy component can't push the others out
+NAMES_SHOWN = 4  # workloads or nodes named in one line; the rest are counted
 MESSAGE_CHARS = 160
 
 # How bad a pod state is: the worst one names a workload's problem. Unknown reasons rank 5.
@@ -44,6 +56,7 @@ POD_RANK = {
     "CreateContainerError": 3,
     "RunContainerError": 3,
     "Unschedulable": 4,
+    "NodeNotFound": 4,
     "Error": 4,
     "Evicted": 6,
     "ContainerCreating": 7,
@@ -53,16 +66,39 @@ STARTING = {"ContainerCreating", "PodInitializing", "NotReady"}  # how a freshly
 IMAGE_REASONS = {"ImagePullBackOff", "ErrImagePull", "InvalidImageName"}
 WORKLOAD_KINDS = {"Deployment", "StatefulSet", "DaemonSet"}
 
+QUANTITY = re.compile(r"([0-9]+(?:\.[0-9]+)?)([a-zA-Z]{0,2})")  # 500m, 2, 1.5Gi, 64Mi
+UNITS = {
+    "": 1.0,
+    "n": 1e-9,
+    "u": 1e-6,
+    "m": 1e-3,
+    "k": 1e3,
+    "M": 1e6,
+    "G": 1e9,
+    "T": 1e12,
+    "Ki": 2.0**10,
+    "Mi": 2.0**20,
+    "Gi": 2.0**30,
+    "Ti": 2.0**40,
+}
+
 
 @dataclass
 class Finding:
     """One problem the sweep saw: `text` is the line without its "component: " prefix."""
 
     component: str
-    signal: str  # a short name, e.g. CrashLoopBackOff, no_endpoints, port_mismatch, Unhealthy
+    signal: str  # a short name, e.g. CrashLoopBackOff, no_endpoints, untolerated_taint, claim_pending
     text: str
-    now: bool  # wrong now; False: only in the past (healthy now, or a warning seen long ago)
+    now: bool  # wrong now; False: only in the past (healthy now, or a warning seen long ago), or harmless
     rank: int = 5  # lower is worse; orders the lines
+    about: str = ""  # the object it is about when that isn't the component, e.g. a network policy's name
+    # For the second look (loop/second_look.py): how long ago the problem began and its evidence was last
+    # seen, when the reads say; and whether it is a problem now only while another one on its component is
+    # (a warning event).
+    started_s: float | None = None
+    last_s: float | None = None
+    tied: bool = False
 
     def line(self) -> str:
         return f"{self.component}: {self.text}"
@@ -76,10 +112,17 @@ class SweepReport:
     at: datetime
     reads: list[dict] = field(default_factory=list)  # {"what", "command", "ok", "note"}
     findings: list[Finding] = field(default_factory=list)  # worst first, already capped
+    uncapped: list[Finding] = field(default_factory=list)  # every finding, before the cap
+    logs_read: set[str] = field(default_factory=set)  # workloads whose logs were read
+    second_look: dict | None = None  # what the second look checked and what passed (loop/second_look.py)
     statuses: dict[str, str] = field(default_factory=dict)  # workload -> its worst pod state, or Running
     replicas: dict[str, int] = field(default_factory=dict)  # workload -> desired replicas
     names: list[str] = field(default_factory=list)  # every workload and service in the namespace
     changes: list[dict] = field(default_factory=list)  # workloads changed since they were created
+    # component -> Deployment, StatefulSet or DaemonSet, or Node or NetworkPolicy for one with its own line
+    kinds: dict[str, str] = field(default_factory=dict)
+    # component -> the write that undoes its worst problem now, when one is known (loop/repairs.py)
+    repairs: dict[str, Repair] = field(default_factory=dict)
 
     def now(self) -> list[Finding]:
         return [f for f in self.findings if f.now]
@@ -101,7 +144,11 @@ class SweepReport:
         now = self.now()
         signals = [
             AnomalySignal(
-                service=f.component, source="k8s", name=f.signal, timestamp=self.at, evidence=f.text
+                service=f.component,
+                source="log" if f.signal.startswith("log_") else "k8s",  # log_error, log_fatal: loop/logs.py
+                name=f.signal,
+                timestamp=self.at,
+                evidence=f.text,
             )
             for f in now
         ]
@@ -129,6 +176,8 @@ class SweepReport:
             "now": [f.line() for f in self.findings if f.now],
             "past": [f.line() for f in self.findings if not f.now],
             "changes": self.changes,
+            "repairs": {c: r.model_dump() for c, r in self.repairs.items()},
+            **({"second_look": self.second_look} if self.second_look is not None else {}),
         }
 
 
@@ -137,25 +186,57 @@ def now_utc() -> datetime:
     return datetime.now(UTC)
 
 
-def run_sweep(reads: ReadExecutor, namespace: str, now: datetime | None = None) -> SweepReport:
-    """Run the four reads and turn them into findings. A failed or unreadable read is noted and skipped."""
+def run_sweep(
+    reads: ReadExecutor, namespace: str, now: datetime | None = None, logs: bool = False
+) -> SweepReport:
+    """Run the eight reads and turn them into findings; with `logs`, also read each workload's logs.
+    A failed or unreadable read is noted and skipped."""
+    # Here, not at the top: below.py and logs.py build on this module.
+    from argus.diagnosis.loop import below
+    from argus.diagnosis.loop.logs import log_findings
+    from argus.diagnosis.loop.repairs import repairs_for
+
     report = SweepReport(namespace=namespace, at=now or now_utc())
     items = {
         what: _read(reads, what, command.format(ns=namespace), report) for what, command in READS.items()
     }
+    nodes = [below.node(item) for item in items["nodes"]]
     pods = [p for p in (_pod(item, report.at) for item in items["pods"]) if p is not None]
+    below.mark_missing_nodes(pods, nodes)
     workloads = [
         _workload(item, report.at) for item in items["workloads"] if item.get("kind") in WORKLOAD_KINDS
     ]
     services = [i for i in items["services"] if i.get("kind") == "Service"]
+    policies = [below.policy(item, report.at) for item in items["policies"]]
+    claims = {c.name: c for c in (below.claim(item) for item in items["claims"])}
+    volumes = [below.volume(i) for i in items["volumes"] if i.get("kind") == "PersistentVolume"]
+    classes = {
+        c.name: c
+        for c in (below.storage_class(i) for i in items["volumes"] if i.get("kind") == "StorageClass")
+    }
     known = sorted({w.name for w in workloads} | {p.owner for p in pods}, key=len, reverse=True)
 
     found = _pod_findings(pods, {w.name for w in workloads if w.revision > 1}, report)
     found += _workload_findings(workloads, pods, report)
     found += _service_findings(services, pods, workloads)
-    found += _event_findings(items["events"], pods, known, {f.component for f in found if f.now}, report.at)
+    found += below.node_findings(nodes, pods)
+    found += below.placement_findings(pods, nodes)
+    found += below.policy_findings(policies, pods, workloads, report.kinds)
+    found += below.storage_findings(
+        pods, claims, volumes, classes, nodes, _read_ok(report, "claims"), _read_ok(report, "volumes")
+    )
+    claim_owner = {name: p.owner for p in pods for name in p.claims}
+    unhealthy = {f.component for f in found if f.now}
+    found += _event_findings(items["events"], pods, known, unhealthy, report.at, claim_owner)
+    if logs:  # ARGUS_M2_SWEEP_LOGS: the errors in each workload's own logs
+        found += log_findings(reads, namespace, pods, found, report, _ip_names(services, pods))
+    report.repairs = repairs_for(found, pods, nodes, workloads, namespace)
+    report.uncapped = list(found)
     report.findings = _capped(found)
     report.names = _unique([*(w.name for w in workloads), *(p.owner for p in pods), *_names(services)])
+    node_names = {n.name for n in nodes}
+    report.kinds.update({f.component: "Node" for f in found if f.component in node_names})
+    report.kinds.update({w.name: w.kind for w in workloads})
     report.changes = [
         {"workload": w.name, "revision": w.revision, "rolled_out": _ago(w.rolled_out_s)}
         for w in workloads
@@ -183,6 +264,11 @@ def _read(reads: ReadExecutor, what: str, command: str, report: SweepReport) -> 
     return items
 
 
+def _read_ok(report: SweepReport, what: str) -> bool:
+    """Whether a read worked: an empty list from a read that failed proves nothing is missing."""
+    return any(r["what"] == what and r["ok"] for r in report.reads)
+
+
 # ---------- pods ----------
 
 
@@ -200,6 +286,18 @@ class _Pod:
     ports: set[int | str]  # declared container ports, by number and by name
     limits: list[str]  # memory limits of its containers
     images: list[str]
+    node: str = ""  # the node it is bound to; "" while it waits for one
+    unscheduled: bool = False  # the scheduler found no node for it
+    tolerations: list[dict] = field(default_factory=list)
+    node_selector: dict[str, str] = field(default_factory=dict)
+    affinity: list[dict] = field(default_factory=list)  # required node-affinity terms (any one will do)
+    requests: dict[str, tuple[float, str]] = field(default_factory=dict)  # cpu/memory -> (amount, as written)
+    claims: list[str] = field(default_factory=list)  # the volume claims it mounts
+    containers: list[str] = field(default_factory=list)  # its containers' names, in the spec's order
+    restarted: str = ""  # the container whose previous run ended last; "" when none has restarted
+    ran: bool = False  # a container is running or has run, so there are logs to read
+    ip: str = ""  # its pod IP: an error naming this address is about this pod's workload
+    unready_s: float | None = None  # how long ago its Ready condition turned False, when it is not ready
 
 
 def _pod(item: dict, now: datetime) -> _Pod | None:
@@ -208,9 +306,20 @@ def _pod(item: dict, now: datetime) -> _Pod | None:
         return None  # a finished job's pod, or one on its way out (noise kills pods): nothing to judge
     containers = spec.get("containers") or []
     states = status.get("containerStatuses") or []
-    last = [s["lastState"]["terminated"] for s in states if (s.get("lastState") or {}).get("terminated")]
-    last.sort(key=lambda t: t.get("finishedAt") or "")
+    ended = sorted(  # (container, how its previous run ended), the latest last
+        (
+            (s.get("name", ""), s["lastState"]["terminated"])
+            for s in states
+            if (s.get("lastState") or {}).get("terminated")
+        ),
+        key=lambda pair: pair[1].get("finishedAt") or "",
+    )
+    last = [terminated for _, terminated in ended]
     problem, detail = _pod_problem(status, states)
+    scheduled = next((c for c in status.get("conditions") or [] if c.get("type") == "PodScheduled"), {})
+    ready = next((c for c in status.get("conditions") or [] if c.get("type") == "Ready"), {})
+    node_affinity = (spec.get("affinity") or {}).get("nodeAffinity") or {}
+    required = node_affinity.get("requiredDuringSchedulingIgnoredDuringExecution") or {}
     return _Pod(
         name=meta.get("name", ""),
         owner=_owner(meta),
@@ -234,6 +343,22 @@ def _pod(item: dict, now: datetime) -> _Pod | None:
             if ((c.get("resources") or {}).get("limits") or {}).get("memory")
         ],
         images=[c.get("image", "") for c in containers],
+        node=spec.get("nodeName") or "",
+        unscheduled=scheduled.get("status") == "False",
+        tolerations=spec.get("tolerations") or [],
+        node_selector=spec.get("nodeSelector") or {},
+        affinity=required.get("nodeSelectorTerms") or [],
+        requests=_requests(containers),
+        claims=[
+            v["persistentVolumeClaim"]["claimName"]
+            for v in spec.get("volumes") or []
+            if (v.get("persistentVolumeClaim") or {}).get("claimName")
+        ],
+        containers=[c["name"] for c in containers if c.get("name")],
+        restarted=ended[-1][0] if ended else "",
+        ran=bool(ended) or any({"running", "terminated"} & set(s.get("state") or {}) for s in states),
+        ip=status.get("podIP") or "",
+        unready_s=_age(ready.get("lastTransitionTime"), now) if ready.get("status") == "False" else None,
     )
 
 
@@ -303,7 +428,10 @@ def _pod_findings(pods: list[_Pod], changed: set[str], report: SweepReport) -> l
             if worst.detail and worst.problem != "CrashLoopBackOff":  # its message is only kubelet's back-off
                 text += f"; {_short(worst.detail)}"
             text += history
-            found.append(Finding(owner, worst.problem or "NotReady", text, True, _pod_rank(worst.problem)))
+            finding = Finding(owner, worst.problem or "NotReady", text, True, _pod_rank(worst.problem))
+            if all(p.problem == "NotReady" and p.unready_s is not None for p in bad):
+                finding.started_s = max(p.unready_s for p in bad)  # up, but failing its readiness probe
+            found.append(finding)
         elif crashing:  # up right now, but restarting again and again: a crash or a failing liveness probe
             report.statuses[owner] = "Restarting"
             found.append(Finding(owner, "restarting", f"restarting now{history}", True, 0))
@@ -342,6 +470,30 @@ def _by_owner(pods: list[_Pod]) -> dict[str, list[_Pod]]:
     return groups
 
 
+def _requests(containers: list[dict]) -> dict[str, tuple[float, str]]:
+    """What the pod's containers request together: {"cpu": (100.0, "100")}. A resource some container
+    requests in a form this can't read is left out, so it is never compared wrongly."""
+    out: dict[str, tuple[float, str]] = {}
+    for resource in ("cpu", "memory"):
+        written = [
+            str(asked)
+            for c in containers
+            if (asked := ((c.get("resources") or {}).get("requests") or {}).get(resource)) is not None
+        ]
+        amounts = [_quantity(w) for w in written]
+        if written and all(a is not None for a in amounts):
+            out[resource] = (sum(a for a in amounts if a is not None), " + ".join(written))
+    return out
+
+
+def _quantity(text: str) -> float | None:
+    """A Kubernetes quantity as a number: "500m" -> 0.5, "64Mi" -> 67108864; None when unreadable."""
+    match = QUANTITY.fullmatch(str(text).strip())
+    if not match or match.group(2) not in UNITS:
+        return None
+    return float(match.group(1)) * UNITS[match.group(2)]
+
+
 # ---------- workloads ----------
 
 
@@ -355,6 +507,8 @@ class _Workload:
     template_labels: dict[str, str]
     revision: int
     rolled_out_s: float | None
+    template: dict = field(default_factory=dict)  # the spec of the pods it makes
+    applied_replicas: int | None = None  # spec.replicas as last applied (kubectl apply), if recorded
 
 
 def _workload(item: dict, now: datetime) -> _Workload:
@@ -378,7 +532,20 @@ def _workload(item: dict, now: datetime) -> _Workload:
         template_labels=((spec.get("template") or {}).get("metadata") or {}).get("labels") or {},
         revision=int(revision) if str(revision).isdigit() else 1,
         rolled_out_s=_age(progressing.get("lastUpdateTime"), now),
+        template=(spec.get("template") or {}).get("spec") or {},
+        applied_replicas=_applied_replicas(meta),
     )
+
+
+def _applied_replicas(meta: dict) -> int | None:
+    """spec.replicas in the kubectl.kubernetes.io/last-applied-configuration annotation: the count it was
+    set up with, which a scale to 0 doesn't change. None when it isn't recorded."""
+    raw = (meta.get("annotations") or {}).get("kubectl.kubernetes.io/last-applied-configuration")
+    try:
+        replicas = (json.loads(raw).get("spec") or {}).get("replicas") if raw else None
+    except (ValueError, AttributeError):
+        return None
+    return replicas if isinstance(replicas, int) and not isinstance(replicas, bool) else None
 
 
 def _workload_findings(workloads: list[_Workload], pods: list[_Pod], report: SweepReport) -> list[Finding]:
@@ -466,11 +633,27 @@ def _names(services: list[dict]) -> list[str]:
     return [(s.get("metadata") or {}).get("name", "") for s in services]
 
 
+def _ip_names(services: list[dict], pods: list[_Pod]) -> dict[str, str]:
+    """The app's own addresses: each Service's cluster IP -> its name, each pod's IP -> its workload.
+    A log line that names one of them is about that component, so it is shown by name, not redacted."""
+    names = {p.ip: p.owner for p in pods if p.ip}
+    for svc in services:
+        address = (svc.get("spec") or {}).get("clusterIP") or ""
+        if address and address != "None":  # a headless service has no address of its own
+            names[address] = (svc.get("metadata") or {}).get("name", "")
+    return names
+
+
 # ---------- events ----------
 
 
 def _event_findings(
-    events: list[dict], pods: list[_Pod], known: list[str], unhealthy: set[str], now: datetime
+    events: list[dict],
+    pods: list[_Pod],
+    known: list[str],
+    unhealthy: set[str],
+    now: datetime,
+    claim_owner: dict[str, str],
 ) -> list[Finding]:
     """Warning events, one line per component and reason. A warning counts as now only while its
     component is unhealthy now: a pod that is ready again after a burst of noise is past trouble."""
@@ -480,7 +663,7 @@ def _event_findings(
         if event.get("type") != "Warning":
             continue
         involved = event.get("involvedObject") or event.get("regarding") or {}
-        component = _component_of(involved, owner_of, known)
+        component = _component_of(involved, owner_of, known, claim_owner)
         reason = event.get("reason") or "Warning"
         if reason == "BackOff" and component in unhealthy:
             continue  # the pod line already says it is crash-looping
@@ -505,15 +688,20 @@ def _event_findings(
         text = f"{reason} warning x{g['count']}, {when}: {_short(g['message'])}"
         if not now_:
             text = f"past only: {text}" + ("; healthy now" if recent else "")
-        found.append(Finding(component, reason, text, now_, 9 if now_ else 21))
+        found.append(Finding(component, reason, text, now_, 9 if now_ else 21, tied=True))
     return found
 
 
-def _component_of(involved: dict, owner_of: dict[str, str], known: list[str]) -> str:
-    """The workload a warning is about. A pod or ReplicaSet that is gone is matched by name prefix."""
+def _component_of(
+    involved: dict, owner_of: dict[str, str], known: list[str], claim_owner: dict[str, str]
+) -> str:
+    """The workload a warning is about. A pod or ReplicaSet that is gone is matched by name prefix; a
+    volume claim's warning goes to the workload whose pods mount it."""
     name = involved.get("name", "")
     if involved.get("kind") == "Pod" and name in owner_of:
         return owner_of[name]
+    if involved.get("kind") == "PersistentVolumeClaim" and name in claim_owner:
+        return claim_owner[name]
     if involved.get("kind") in ("Pod", "ReplicaSet"):
         for workload in known:  # longest names first, so cart-db wins over cart
             if name.startswith(f"{workload}-"):
@@ -561,6 +749,12 @@ def _ago(seconds: float | None) -> str:
 def _short(text: str) -> str:
     one_line = " ".join(text.split())
     return one_line if len(one_line) <= MESSAGE_CHARS else one_line[: MESSAGE_CHARS - 3] + "..."
+
+
+def _some(names: list[str]) -> str:
+    """ "geo, rate" or "a, b, c, d and 3 more": names in one line, the rest counted."""
+    shown = ", ".join(names[:NAMES_SHOWN])
+    return shown + (f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else "")
 
 
 def _unique(items) -> list:

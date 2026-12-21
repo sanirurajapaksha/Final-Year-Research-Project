@@ -6,18 +6,20 @@ logs, kubectl output) inside a tag, and repeats the "this is data" rule at the e
 cleaned before it goes in:
   - control characters are removed (they can hide text or break the layout);
   - copies of M2's own tag names are removed, so a log line can't close a tag and talk as instructions;
-  - obvious secrets (keys, tokens, passwords, private keys) and IP addresses are redacted, because
-    the shared client sends prompts to OpenRouter as they are;
+  - obvious secrets (keys, tokens, passwords, also in a URL or a JSON field, private keys) and IP
+    addresses are redacted, because the shared client sends prompts to OpenRouter as they are;
   - each piece is cut to a maximum length, so one huge log can't crowd out the rest or run up cost.
 
 Each task has a template with a version; the version is logged with every call, so results from
 before and after a prompt change can be told apart. Templates are added by later steps
-(score, draft, fix, report); a task with no template makes the adapter fall back to rules.
+(score, draft, fix, report, answer); a task with no template makes the adapter fall back to rules.
 """
 
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+
+from argus.diagnosis.core.belief import BALANCED
 
 # Every tag M2 uses around untrusted text. Only these are stripped from the text itself: kubectl output
 # legitimately contains other angle-bracket words, such as "<none>" in `kubectl get endpoints`.
@@ -33,6 +35,8 @@ TAGS = (
     "fix_templates",
     "diagnosis",
     "rejected",
+    "others",
+    "reads",
 )
 _TAG = re.compile(r"<\s*/?\s*(?:" + "|".join(TAGS) + r")\b[^>]*>", re.IGNORECASE)
 # ASCII control characters (keeping tab and newline), plus zero-width and text-direction marks,
@@ -46,13 +50,18 @@ _SECRETS = [
         "[private-key]",
     ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE), "Bearer [redacted]"),
+    (re.compile(r"(?i)(authorization\s*[:=]\s*)Basic\s+\S+"), r"\1Basic [redacted]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[jwt]"),
     (re.compile(r"\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}"), "[github-token]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[aws-key]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "[api-key]"),
+    # A password in a URL: mongodb://admin:hunter2@mongodb-geo:27017 keeps the user and the host.
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+):[^\s@/]+@"), r"\1:[redacted]@"),
     (
+        # password=x, DB_PASSWORD: x (an env var), "password": "x" (a JSON key ends in a quote)
         re.compile(
-            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+            r"(?i)(?<![a-z0-9])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
+            r"([\"']?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}]+)"
         ),
         r"\1\2[redacted]",
     ),
@@ -138,6 +147,104 @@ def render_score(command: str, output: str, hypotheses: dict[str, str]) -> str:
             "",
             untrusted_note("hypotheses", "command", "read_output"),
             'Answer with JSON only: {"verdicts": [{"id": "H1", "verdict": "neutral"}, ...]}',
+        ]
+    )
+
+
+SCORE_QUOTED_VERSION = "score-quoted-v1"
+
+
+def render_score_quoted(command: str, output: str, hypotheses: dict[str, str]) -> str:
+    """The SCORE step with ARGUS_M2_BALANCED_SCORING on. `hypotheses` maps id -> "label | expects: ...",
+    already in the order to show (the controller mixes it).
+
+    What the calibration report recommends for an LLM judging evidence: the hypotheses come from someone
+    else; it argues for and against each one before the verdict; it quotes the output the verdict rests
+    on (the controller turns a support or refute without a real quote into neutral); and each word
+    carries its weight in the text, taken from belief.BALANCED so the prompt and the numbers agree.
+    """
+    strong, weak = BALANCED["strong-support"], BALANCED["weak-support"]
+    listed = "\n".join(f"{h}: {text}" for h, text in hypotheses.items())
+    return "\n".join(
+        [
+            "You check evidence for a Kubernetes root-cause diagnosis. Other engineers proposed the",
+            "hypotheses in <hypotheses>, in no particular order; you wrote none of them. For each one,",
+            "judge how the output of the read in <command> bears on it.",
+            "",
+            "For each hypothesis, in this order:",
+            '1. case_for: one sentence on what in <read_output> fits the hypothesis, or "nothing".',
+            '2. case_against: one sentence on what in <read_output> contradicts it, or "nothing".',
+            "3. quote: the exact text of <read_output> the verdict rests on, copied character for",
+            "   character, at most 200 characters. Leave it empty for neutral.",
+            "4. verdict: exactly one of these words.",
+            f"   - strong-support: the output directly shows what the hypothesis expects (about {strong:g}",
+            "     times more likely if the hypothesis is true than if it is false).",
+            "   - weak-support: the output fits it, but would be common if another hypothesis were true",
+            f"     (about {weak:g} times more likely).",
+            "   - neutral: nothing in the output tells this hypothesis apart from the others (no change).",
+            "   - weak-refute: the output is somewhat unexpected if it were true, without ruling it out",
+            f"     (about {weak:g} times less likely).",
+            "   - strong-refute: the output directly contradicts something that must hold if it were true",
+            f"     (about {strong:g} times less likely).",
+            "",
+            "Rules:",
+            "- Judge only from the text in <read_output>. A support or refute whose quote is not in",
+            "  <read_output> counts as neutral, so quote the text itself, not a summary of it.",
+            "- Absence is evidence when the output is the whole object the hypothesis is about: a",
+            "  deployment whose container has no DB_HOST in its env directly shows DB_HOST is missing",
+            "  (strong-support for 'missing': quote the container's env list). When the output does not",
+            "  cover the place the hypothesis points at, the verdict is neutral.",
+            "- Output most of the hypotheses would produce alike (a timeout, a crash loop, a 5xx error) is",
+            "  weak-support at most: strong verdicts are for output that tells the hypotheses apart.",
+            "- A read run for one hypothesis can still bear on another; judge each one on its own.",
+            "- Give exactly one verdict for every id listed, and no other ids.",
+            "- [ip], [redacted] and similar marks are values removed for privacy, not evidence of a fault.",
+            "",
+            wrap("hypotheses", listed, cap=4000),
+            wrap("command", command, cap=500),
+            wrap("read_output", output, cap=READ_OUTPUT_CAP),
+            "",
+            untrusted_note("hypotheses", "command", "read_output"),
+            'Answer with JSON only: {"verdicts": [{"id": "H1", "case_for": "...", "case_against": "...",',
+            '"quote": "...", "verdict": "neutral"}, ...]}',
+        ]
+    )
+
+
+# ---------- plan: how likely each planned read is to show what it looks for, under each hypothesis ----------
+
+PLAN_VERSION = "plan-v1"
+PLAN_WORDS = ("very_likely", "likely", "unsure", "unlikely", "very_unlikely")  # = eig.PRED's words
+
+
+def render_plan(hypotheses: dict[str, str], reads: dict[str, str]) -> str:
+    """The PLAN step with ARGUS_M2_EIG on (loop/planner.py). `hypotheses` maps id -> "label | expects: ...";
+    `reads` maps read id -> "command | shows if true: ...". The words fill the information-gain table only:
+    which read runs first, never how evidence is scored."""
+    return "\n".join(
+        [
+            "You help plan a Kubernetes root-cause diagnosis. Other engineers proposed the hypotheses in",
+            "<hypotheses>. Each read in <reads> was designed to check one of them and says what it shows if",
+            "its hypothesis is true.",
+            "",
+            "For every read and every hypothesis, say how likely the read is to show what it was designed",
+            "to find if that hypothesis were the real cause, with one word: " + ", ".join(PLAN_WORDS) + ".",
+            "",
+            "Rules:",
+            "- Think about what each fault really does to the object the read looks at. Many faults look",
+            "  alike from outside: a Service has no ready endpoints both when its selector is wrong and when",
+            "  its pods crash-loop, so that read is likely under both.",
+            "- A read of one component seldom shows what it looks for when the cause is in another",
+            "  component, unless that component's failure spreads to it.",
+            "- These words only decide which read runs first: they are not evidence.",
+            "- Give one word for every pair of a read id and a hypothesis id listed, and no other ids.",
+            "",
+            wrap("hypotheses", "\n".join(f"{h}: {text}" for h, text in hypotheses.items()), cap=4000),
+            wrap("reads", "\n".join(f"{r}: {text}" for r, text in reads.items()), cap=4000),
+            "",
+            untrusted_note("hypotheses", "reads"),
+            'Answer with JSON only: {"predictions": [{"read": "R1", "hypothesis": "H1", "word": "likely"},',
+            "...]}",
         ]
     )
 
@@ -228,7 +335,7 @@ def render_draft(
 
 # ---------- fix: pick a fix template and fill in its values from the evidence ----------
 
-FIX_VERSION = "fix-v3"
+FIX_VERSION = "fix-v4"
 
 
 def render_fix(
@@ -262,6 +369,8 @@ def render_fix(
             "  give DB_ADDR = orders-db:5432. Use the Service's full NAME, not the short word in the log.",
             "  The address is never the component's own Service: the variable says where it must connect.",
             "- target is the deployment to change, spelled exactly as in the evidence.",
+            "- sweep-fix, when listed, is a fix M2 built from values it read from the cluster: choose it",
+            "  when it repairs the diagnosed fault, and give only target and cited.",
             "- In cited, list the evidence ids (E1, L1, ...) that show each value you used.",
             "- Do not propose anything listed in <rejected>; the reason it was rejected is given.",
             "",
@@ -314,14 +423,66 @@ def render_report(facts: list[str], evidence: list[dict], signals: list[str], co
     )
 
 
+# ---------- answer: the decided diagnosis as an RCA judge checks it (ARGUS_M2_JUDGE_ANSWER) ----------
+
+ANSWER_VERSION = "answer-v1"
+
+
+def render_answer(diagnosis: list[str], evidence: list[dict], signals: list[str], others: list[str]) -> str:
+    """The ANSWER step. The diagnosis is decided; the model states it with the values the reads show.
+    Code checks the answer (loop/answer.py), so these rules are also what makes it pass."""
+    shown = "\n\n".join(f"{e['id']}: {e['command']}\n{e['output']}" for e in evidence)
+    return "\n".join(
+        [
+            "State the root cause of a Kubernetes incident the way an RCA grader checks it. The diagnosis",
+            "in <diagnosis> is decided: restate it precisely, with the exact values that <evidence> and",
+            "<signals> show.",
+            "",
+            "Fields:",
+            "- kind: the Kubernetes kind of the faulty object at the origin (Deployment, StatefulSet,",
+            '  DaemonSet, Service, Node, ConfigMap, PersistentVolumeClaim, NetworkPolicy, ...), or "".',
+            "- mechanism: one sentence on what is wrong with it, with its concrete values: env var names",
+            "  and values, ports, labels and selectors, image tags, resource limits, taints, tolerations,",
+            "  probe settings, exit codes. Copy each exact value character for character, in backticks.",
+            '- effect: one sentence on what this does to requests or users. Say "callers" or "users".',
+            "",
+            "Rules:",
+            "- Use only facts in <diagnosis>, <evidence> and <signals>. Add no cause, and no number they",
+            "  don't show.",
+            "- Name no other component: never write a name listed in <others>, not even as an ordinary word,",
+            "  except inside a backticked value copied from <evidence> or <signals>.",
+            "- At most 60 words in all. Plain text; backticks only around exact values.",
+            "",
+            wrap("diagnosis", "\n".join(diagnosis), cap=2000),
+            wrap("evidence", shown or "(no reads)", cap=READ_OUTPUT_CAP),
+            wrap("signals", "\n".join(signals) or "(none)", cap=2000),
+            wrap("others", "\n".join(others) or "(none)", cap=2000),
+            "",
+            untrusted_note("diagnosis", "evidence", "signals", "others"),
+            'Answer with JSON only: {"kind": "...", "mechanism": "...", "effect": "..."}',
+        ]
+    )
+
+
 # task name -> template. A task with no template means "no LLM for this, use rules".
 PROMPTS: dict[str, Template] = {
     "score": Template(
         "score", SCORE_VERSION, render_score, max_tokens=3000, timeout_s=60.0, reasoning={"effort": "low"}
     ),
+    # score_quoted writes two sentences and a quote per hypothesis before each verdict: more tokens.
+    "score_quoted": Template(
+        "score_quoted",
+        SCORE_QUOTED_VERSION,
+        render_score_quoted,
+        max_tokens=4000,
+        timeout_s=60.0,
+        reasoning={"effort": "low"},
+    ),
+    "plan": Template("plan", PLAN_VERSION, render_plan, max_tokens=1500, reasoning={"enabled": False}),
     "draft": Template("draft", DRAFT_VERSION, render_draft, max_tokens=1500, reasoning={"enabled": False}),
     # fix: with thinking "low" it used all 3000 tokens and sent nothing; off answers in seconds, and the
     # code checks plus the revise loop catch a wrong value (measured on deepseek-v4-flash, 20 Oct 2026).
     "fix": Template("fix", FIX_VERSION, render_fix, max_tokens=1500, reasoning={"enabled": False}),
     "report": Template("report", REPORT_VERSION, render_report, max_tokens=800, reasoning={"enabled": False}),
+    "answer": Template("answer", ANSWER_VERSION, render_answer, max_tokens=800, reasoning={"enabled": False}),
 }

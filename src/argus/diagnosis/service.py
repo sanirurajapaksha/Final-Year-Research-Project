@@ -1,7 +1,9 @@
 """M2 entry point: M1's SemanticContext in, ranked hypotheses and proposed actions out.
 
 diagnose() is the only place M2's internal models are turned into the shared contracts:
-SWEEP (sweep, if ARGUS_M2_SWEEP is on) -> ADAPT (context_adapter) -> loop (controller) -> convert (here).
+SWEEP (sweep, if ARGUS_M2_SWEEP is on; second_look, if ARGUS_M2_SECOND_LOOK is on too) ->
+ADAPT (context_adapter) -> loop (controller) -> convert (here),
+where REPORT (report), or ANSWER (answer) if ARGUS_M2_JUDGE_ANSWER is on, words the top hypothesis.
 diagnose_report() runs the same thing and returns plain data for the dashboard.
 """
 
@@ -17,11 +19,13 @@ from argus.contracts import (
 from argus.diagnosis.core.belief import H0
 from argus.diagnosis.core.config import DiagnosisConfig
 from argus.diagnosis.core.models import DiagContext, Evidence, HypothesisSpec
+from argus.diagnosis.loop.answer import AnswerWriter
 from argus.diagnosis.loop.context_adapter import adapt
 from argus.diagnosis.loop.controller import Controller, LoopResult
 from argus.diagnosis.loop.llm_fixer import FixProposer
 from argus.diagnosis.loop.report import ReportWriter, top_verdicts
 from argus.diagnosis.loop.scorer import RuleScorer
+from argus.diagnosis.loop.second_look import second_look
 from argus.diagnosis.loop.sweep import run_sweep
 from argus.diagnosis.loop.trajectory import live_path, run_and_save
 from argus.diagnosis.ports.base import LLMClient, ReadExecutor
@@ -52,7 +56,7 @@ def diagnose(
     cfg = config or DiagnosisConfig()
     blocked = blocked_verdicts(feedback)
     ctx, result, fixer = _run(context, cfg, llm, reads, len(blocked))
-    return to_result(result, ctx, blocked, fixer, cfg.tentative_fixes)
+    return to_result(result, ctx, blocked, fixer, cfg.tentative_fixes, cfg.judge_answer)
 
 
 def diagnose_report(
@@ -67,7 +71,7 @@ def diagnose_report(
     cfg = config or DiagnosisConfig()
     blocked = blocked_verdicts(feedback)
     ctx, result, fixer = _run(context, cfg, llm, reads, len(blocked))
-    diagnosis = to_result(result, ctx, blocked, fixer, cfg.tentative_fixes)
+    diagnosis = to_result(result, ctx, blocked, fixer, cfg.tentative_fixes, cfg.judge_answer)
     return {
         "namespace": ctx.namespace,
         "candidates": [
@@ -99,11 +103,17 @@ def _run(
         settings = load_settings()
         llm = llm_from_env(settings.llm_model) if settings.m2_use_llm else None
     controller = Controller(cfg, llm=llm, reads=reads, scorer=RuleScorer())
-    # SWEEP (ARGUS_M2_SWEEP): M2's own first look at the namespace, added to M1's context.
-    swept = run_sweep(controller.reads, cfg.namespace) if cfg.sweep else None
+    # SWEEP (ARGUS_M2_SWEEP): M2's own first look at the namespace, added to M1's context; with
+    # ARGUS_M2_SWEEP_LOGS, the errors in each workload's logs too.
+    swept = run_sweep(controller.reads, cfg.namespace, logs=bool(cfg.sweep_logs)) if cfg.sweep else None
+    if swept is not None and cfg.second_look:  # ARGUS_M2_SECOND_LOOK: is what just began still there?
+        swept = second_look(controller.reads, swept, logs=bool(cfg.sweep_logs))
     if swept is not None:
         context = swept.merge(context)
     ctx = adapt(context, cfg.namespace, scheme="hop" if cfg.graph_priors == "hop" else "almanac")
+    if swept is not None:  # the workloads' kinds, so an answer can name the origin's (loop/answer.py),
+        # and the writes that undo what the sweep saw (loop/repairs.py)
+        ctx = ctx.model_copy(update={"kinds": swept.kinds, "repairs": swept.repairs})
     fixer = FixProposer(controller.llm, controller.reads, cfg.max_revisions)  # same LLM and cluster
     if cfg.trajectory:  # ARGUS_M2_TRAJECTORY: every step of the loop goes to a file next to the run log
         # `blocked` is how many commands M3 had blocked: 0 is a first diagnosis, more is a re-diagnosis.
@@ -118,11 +128,15 @@ def to_result(
     blocked: dict[str, SafetyVerdict],
     fixer: FixProposer | None = None,
     tentative: bool = False,
+    judge_answer: bool = False,
 ) -> DiagnosisResult:
     """Turn the loop's belief state into the contract: hypotheses best first, then actions.
 
     With `tentative` (DiagnosisConfig.tentative_fixes), an unconfirmed top hypothesis still gets its fix,
     labelled TENTATIVE in its rationale (low confidence when it is below H0 or rho), and M3 checks it.
+    With `judge_answer` (DiagnosisConfig.judge_answer), the top hypothesis's root_cause is the ANSWER
+    step's statement, its evidence starts with the cluster's lines about the origin, and there is no
+    report line: the SREGym agent sends a judge the root_cause and the first evidence lines.
     """
     ranked = [(h, p) for h, p in result.belief.ranked() if h != H0]
     hypotheses = [
@@ -186,31 +200,57 @@ def to_result(
                 hypotheses[0].evidence.append(note)
             elif note:
                 hypotheses[0].evidence.append(note)
-        # REPORT: the decided diagnosis and fix in plain words, first in the top hypothesis's evidence.
-        text, source = ReportWriter(fixer.llm).write(
-            top,
-            ranked[0][1],
-            confirmed(result),
-            result.report.stop_reason,
-            [*result.evidence, *lookups],
-            top_verdicts(result.belief.history, top.id),
-            fix,
-            note,
-            ctx,
-        )
+        second = result.hypotheses[result.second] if result.second else None
+        if second is not None:  # ARGUS_M2_TWO_CAUSES: a second, independent cause, with its own fix
+            hypotheses[0].root_cause = f"{top.label()}; and, independently, {second.label()}"
+            other = fixer.propose(second, ctx, result.evidence, blocked)
+            if other.action is not None and other.action.command not in {a.command for a in actions}:
+                actions.append(other.action)
+            elif other.note:
+                hypotheses[0].evidence.append(f"Second cause {second.component}: {other.note}")
+        reads, verdicts = [*result.evidence, *lookups], top_verdicts(result.belief.history, top.id)
+        if judge_answer:
+            # ANSWER: the decided diagnosis as an RCA judge checks it (where, what with its values, effect),
+            # in place of the report, whose fix and "what it affects" a judge could read as blaming others.
+            writer = AnswerWriter(fixer.llm)
+            answer = writer.write(top, confirmed(result), reads, verdicts, ctx)
+            text, source, facts = answer.text, answer.source, answer.facts
+            if second is not None:  # both causes, each with its own facts first, so the judge sees both
+                more = writer.write(second, True, reads, top_verdicts(result.belief.history, second.id), ctx)
+                text += f" Second, independent fault: {more.text}"
+                facts = [*facts[:2], *more.facts[:2], *facts[2:], *more.facts[2:]]
+            hypotheses[0].root_cause = text
+            hypotheses[0].evidence[:0] = facts
+        else:
+            # REPORT: the decided diagnosis and fix in plain words, first in the top hypothesis's evidence.
+            text, source = ReportWriter(fixer.llm).write(
+                top,
+                ranked[0][1],
+                confirmed(result),
+                result.report.stop_reason,
+                reads,
+                verdicts,
+                fix,
+                note,
+                ctx,
+            )
+            hypotheses[0].evidence.insert(0, f"Report ({source}): {text}")
+            if second is not None:
+                p = dict(ranked)[second.id]
+                hypotheses[0].evidence.insert(1, f"Second, independent cause ({p:.0%}): {second.label()}")
         result.report.report_text, result.report.report_source = text, source
-        hypotheses[0].evidence.insert(0, f"Report ({source}): {text}")
     kept = [a for a in actions if a.command not in blocked]
     return DiagnosisResult(hypotheses=hypotheses, actions=kept)
 
 
 def confirmed(result: LoopResult) -> bool:
-    """The loop stopped because one real hypothesis clearly beat the others and H0 ("none of these").
+    """The loop stopped because one real hypothesis clearly beat the others and H0 ("none of these"),
+    or, with ARGUS_M2_TWO_CAUSES, because two independent ones were each borne out (loop/two_causes.py).
 
     Only then may M2 propose a write. Running out of hypotheses or budget, or every read failing,
     ends with low confidence: the top hypothesis is then just the least-refuted guess.
     """
-    return result.report.stop_reason == "confident" and not result.report.low_confidence
+    return result.report.stop_reason in ("confident", "two causes") and not result.report.low_confidence
 
 
 def worth_a_tentative_fix(result: LoopResult) -> bool:

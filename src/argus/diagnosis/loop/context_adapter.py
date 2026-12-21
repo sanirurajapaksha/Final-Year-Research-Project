@@ -65,17 +65,29 @@ def adapt(context: SemanticContext, namespace: str, scheme: Scheme = "almanac") 
         failing_path=path,
         node_status={n.name: n.k8s_status for n in context.nodes if n.k8s_status},
         notes=context.notes,
+        failing=list(context.failing_services),
+        problems=_problems(context),
+        links=list(context.dependencies),
     )
+
+
+def _problems(context: SemanticContext) -> dict[str, list[tuple[str, str]]]:
+    """Each failing service's own signals as (source, evidence); ("m1", "") when M1 sent none."""
+    problems: dict[str, list[tuple[str, str]]] = {s: [] for s in context.failing_services}
+    for signal in context.kept_signals:
+        if signal.service in problems:
+            problems[signal.service].append((signal.source, signal.evidence))
+    return {s: found or [("m1", "")] for s, found in problems.items()}
 
 
 def with_crashing_services(context: SemanticContext) -> SemanticContext:
     """M1's context with crashing services added to `failing_services`, and an edge from each failing
-    service whose own errors name a crashing service to that service. Unchanged when none crash."""
+    service whose own errors name a crashing service to that service, also when that service was
+    failing already (M2's sweep marks every crashing service failing). Unchanged when none crash."""
     crashing = _crashing(context)
-    new = [s for s in crashing if s not in context.failing_services]
-    if not new:
+    if not crashing:
         return context
-    failing = [*context.failing_services, *new]
+    failing = [*context.failing_services, *(s for s in crashing if s not in context.failing_services)]
     known = _known_services(context)
     edges = list(context.dependencies)
     for signal in context.kept_signals:
@@ -84,7 +96,7 @@ def with_crashing_services(context: SemanticContext) -> SemanticContext:
         for name in NAMED_SERVICE.findall(signal.evidence):
             target = _resolve(name, known)
             edge = (signal.service, target)
-            if target in new and target != signal.service and edge not in edges:
+            if target in crashing and target != signal.service and edge not in edges:
                 edges.append(edge)
     return context.model_copy(update={"failing_services": failing, "dependencies": edges})
 

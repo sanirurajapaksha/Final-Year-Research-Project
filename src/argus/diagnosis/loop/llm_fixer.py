@@ -29,7 +29,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from argus.contracts import ProposedAction, SafetyVerdict
-from argus.diagnosis.core.models import DiagContext, Evidence, HypothesisSpec
+from argus.diagnosis.core.models import DiagContext, Evidence, HypothesisSpec, Repair
 from argus.diagnosis.loop.context_adapter import NAMED_SERVICE, NOT_A_SERVICE
 from argus.diagnosis.loop.fixes import (
     patch_env_command,
@@ -68,7 +68,7 @@ SIZE = re.compile(r"(\d+)(Ki|Mi|Gi|Ti)")
 
 
 class FixAnswer(BaseModel):
-    template: Literal["set-env", "restart", "none"]
+    template: Literal["set-env", "restart", "sweep-fix", "none"]
     target: str
     var: str
     value: str
@@ -121,6 +121,19 @@ class FixProposer:
         return outcome
 
     def _propose(self, top, ctx, evidence, blocked) -> FixOutcome:
+        repair = ctx.repairs.get(top.component)
+        if repair is not None:
+            # The sweep built a fix from the cluster's own values: the LLM chooses it, another template or
+            # none, and says why. Without an LLM, or with no usable answer, the sweep's fix is the fallback.
+            if not isinstance(self.llm, NoLLM):
+                allowed = [
+                    "sweep-fix",
+                    *(t for t, (layers, _, _) in TEMPLATES.items() if top.layer in layers),
+                ]
+                outcome = self._ask(top, ctx, evidence, blocked, allowed, repair)
+                if outcome is not None:
+                    return outcome
+            return self._swept(top, ctx, repair, blocked)
         if top.layer in HUMAN_LAYERS:
             return FixOutcome(None, "none", HUMAN_NOTE)
         if top.layer == "storage":
@@ -134,6 +147,23 @@ class FixProposer:
             if outcome is not None:
                 return outcome
         return self._rules(top, ctx, blocked)
+
+    def _swept(self, top: HypothesisSpec, ctx: DiagContext, repair: Repair, blocked) -> FixOutcome:
+        """The write the sweep built for the top component: proposed when M3 can check its shape and hasn't
+        blocked it; else handed to a person with the reason."""
+        action = ProposedAction(
+            command=repair.command,
+            is_write=True,
+            target_namespace=ctx.namespace,
+            rationale=f"{repair.why} ({top.label()})",
+        )
+        if not repair.checked:
+            note = f"M3 has no rule for `{repair.command}` yet, so M2 hands this fix to a person."
+            return FixOutcome(None, "none", note, for_human=action)
+        verdict = blocked.get(repair.command)
+        if verdict is not None:
+            return FixOutcome(None, "none", blocked_note(verdict))
+        return FixOutcome(action, "rules")
 
     def _scale_up(self, top, ctx, blocked) -> FixOutcome | None:
         """M3 blocked the restart because too few pods would stay up: add replicas first, if M3 allows."""
@@ -149,7 +179,7 @@ class FixProposer:
 
     # ---------- the LLM path ----------
 
-    def _ask(self, top, ctx, evidence, blocked, allowed) -> FixOutcome | None:
+    def _ask(self, top, ctx, evidence, blocked, allowed, repair: Repair | None = None) -> FixOutcome | None:
         lookups = self._lookups(top, ctx)
         seen = [e for e in [*evidence, *lookups] if e.ok]
         # Names may come from the logs (the env var an error names); values only from what a read showed:
@@ -168,9 +198,7 @@ class FixProposer:
                     FixAnswer,
                     diagnosis=f"{top.label()} (confirmed by the reads; expected: {top.expected})",
                     evidence=shown,
-                    templates=[
-                        {"id": t, "does": TEMPLATES[t][1], "values": TEMPLATES[t][2]} for t in allowed
-                    ],
+                    templates=[_template(t, repair) for t in allowed],
                     rejected=list(rejected),
                     namespace=ctx.namespace,
                 )
@@ -181,6 +209,17 @@ class FixProposer:
                     f"No write: the LLM found no safe fix in the evidence ({answer.rationale.strip()[:300]})."
                 )
                 return FixOutcome(None, "none", note, lookups)
+            if answer.template == "sweep-fix" and repair is not None and "sweep-fix" in allowed:
+                reason = _sweep_reason(answer, top, {e["id"] for e in shown}, repair, blocked)
+                if not reason:
+                    outcome = self._swept(top, ctx, repair, blocked)
+                    outcome.lookups = lookups
+                    if outcome.action is not None:  # the LLM chose it: its reason goes with the command
+                        outcome.action = _action(repair.command, ctx, answer, top)
+                        outcome.source = "llm"
+                    return outcome
+                rejected.append(f"sweep-fix target={answer.target}: {reason}")
+                continue
             action, reason = self._build(answer, top, ctx, allowed, grounding, {e["id"] for e in shown})
             if action is not None and action.command in blocked:
                 action, reason = None, "M3 already blocked this exact command"
@@ -342,6 +381,31 @@ def _same_service(name: str, host: str) -> bool:
 def _appears(word: str, text: str) -> bool:
     """`word` occurs in `text` on its own, not inside a longer name ("redis" is not in "redis-cart")."""
     return re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text) is not None
+
+
+def _template(template: str, repair: Repair | None) -> dict:
+    """One entry of the LLM's template list; sweep-fix describes the sweep's own fix and its command."""
+    if template == "sweep-fix" and repair is not None:
+        who = "M3 can check it" if repair.checked else "M3 has no rule for it yet, so it goes to a person"
+        does = (
+            f"The fix M2's sweep built from the cluster's own values: {repair.why}. The exact command is "
+            f"`{repair.command}` ({who})."
+        )
+        return {"id": template, "does": does, "values": "target (the diagnosed component)"}
+    return {"id": template, "does": TEMPLATES[template][1], "values": TEMPLATES[template][2]}
+
+
+def _sweep_reason(
+    answer: FixAnswer, top: HypothesisSpec, evidence_ids: set[str], repair: Repair, blocked: dict
+) -> str:
+    """Why the LLM's choice of sweep-fix can't be used; "" when it can."""
+    if answer.target.strip() != top.component:
+        return f"target must be the diagnosed component {top.component}"
+    if not set(answer.cited) <= evidence_ids:
+        return f"cites evidence that does not exist: {sorted(set(answer.cited) - evidence_ids)}"
+    if repair.command in blocked:
+        return "M3 already blocked this exact command"
+    return ""
 
 
 def _action(command: str, ctx: DiagContext, answer: FixAnswer, top: HypothesisSpec) -> ProposedAction:

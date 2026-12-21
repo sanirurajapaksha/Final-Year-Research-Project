@@ -3,7 +3,7 @@ from pathlib import Path
 
 from argus.context.service import build_context
 from argus.contracts import AnomalySignal, CompressedTelemetry, SemanticContext, ServiceNode, TelemetryBatch
-from argus.diagnosis.loop.context_adapter import NAMED_SERVICE, adapt, failing_path
+from argus.diagnosis.loop.context_adapter import NAMED_SERVICE, adapt, failing_path, with_crashing_services
 from argus.diagnosis.loop.generator import RuleGenerator
 from argus.orchestration.service import compress
 
@@ -300,6 +300,28 @@ def test_a_crashing_database_with_no_spans_becomes_the_origin():
     assert diag.failing_path == ["frontend", "search", "geo", "mongodb-geo"]
     assert diag.candidates[0].service == "mongodb-geo" and diag.candidates[0].role == "origin"
     assert weights(diag)["geo"] == 1.0  # now only the caller that reports the database's failure
+
+
+def test_a_crashing_service_already_failing_still_gets_the_edge_from_the_caller_naming_it():
+    # M2's sweep lists both as failing, with no graph: only geo's error says which waits on which.
+    named = "error in its logs now: failed to connect to mongodb-geo:27017: connection refused"
+    context = SemanticContext(
+        services=["geo", "mongodb-geo"],
+        failing_services=["geo", "mongodb-geo"],
+        nodes=[ServiceNode(name="mongodb-geo", k8s_status="CrashLoopBackOff")],
+        kept_signals=[
+            AnomalySignal(service="geo", source="log", name="log_error", timestamp=T, evidence=named),
+            AnomalySignal(service="mongodb-geo", source="k8s", name="CrashLoopBackOff", timestamp=T),
+        ],
+    )
+    diag = adapt(context, "hotel")
+    assert diag.failing_path == ["geo", "mongodb-geo"]
+    assert (diag.candidates[0].service, diag.candidates[0].role) == ("mongodb-geo", "origin")
+
+
+def test_no_crash_leaves_the_context_as_it_was():
+    context = SemanticContext(services=["geo"], failing_services=["geo"], kept_signals=[signal("geo")])
+    assert with_crashing_services(context) is context
 
 
 def test_a_fatal_log_marks_a_service_failing_but_kube_system_services_do_not():

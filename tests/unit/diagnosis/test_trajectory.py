@@ -80,7 +80,15 @@ def test_a_rules_only_run_logs_no_model_and_counts_sources(tmp_path):
     _, finish = run_logged(Controller(preset("ach_rca", namespace="demo")), CTX, "rules", path)
     lines = [json.loads(line) for line in path.read_text().splitlines()]
     start = lines[0]
-    assert start["model"] is None and set(start["prompt_versions"]) == {"score", "draft", "fix", "report"}
+    assert start["model"] is None and set(start["prompt_versions"]) == {
+        "score",
+        "score_quoted",
+        "plan",
+        "draft",
+        "fix",
+        "report",
+        "answer",
+    }
     assert not [line for line in lines if line["event"] == "llm_call"]
     assert set(finish["sources"]) == {"rules"}  # no reads succeed, so it backtracks: every round from rules
 

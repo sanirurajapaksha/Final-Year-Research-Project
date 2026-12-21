@@ -26,6 +26,14 @@ class Candidate(BaseModel):
     hops: int | None = None
 
 
+class Repair(BaseModel):
+    """A write that undoes what M2's sweep saw, built from the cluster's own values (loop/repairs.py)."""
+
+    command: str
+    checked: bool  # M3 has a rule for this shape of command; False: it is handed to a person
+    why: str
+
+
 class DiagContext(BaseModel):
     """What M2 diagnoses from, adapted out of M1's SemanticContext."""
 
@@ -35,6 +43,16 @@ class DiagContext(BaseModel):
     failing_path: list[str] = []
     node_status: dict[str, str] = {}  # M1's k8s status per service, e.g. "Running", "CrashLoopBackOff"
     notes: str = ""  # M1's notes, e.g. why the context is empty
+    # component -> Deployment, StatefulSet or DaemonSet (or Node, NetworkPolicy), when M2's sweep ran
+    kinds: dict[str, str] = {}
+    # component -> the write that undoes what the sweep saw on it, when the sweep knows one
+    repairs: dict[str, Repair] = {}
+    # What a cause must explain (loop/coverage.py): the components failing now, each with its problems
+    # as (source, text), where source is M1's signal source (k8s, log, metric, trace); and who calls whom
+    # (caller, callee), from M1's graph and from errors that name a crashing service.
+    failing: list[str] = []
+    problems: dict[str, list[tuple[str, str]]] = {}
+    links: list[tuple[str, str]] = []
 
 
 class HypothesisSpec(BaseModel):
