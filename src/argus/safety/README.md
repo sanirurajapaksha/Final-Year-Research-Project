@@ -4,12 +4,25 @@
 
 **What it does:** checks one write command against the cluster state before the command runs, and answers APPROVE or BLOCK. A BLOCK carries the reason and, when Z3 finds one, a counterexample.
 
-**Status (18/12/2026): being rebuilt.** Built and tested: the pre-filter, kubectl's grammar and syntax tree (`command/`), the effects on a throwaway copy (`effects/`), and rules I1–I4 with Z3 (`solver/`). `verify.py` doesn't call the effects and solver stages yet. Many other function bodies are still empty (`raise NotImplementedError`), so a check fails, and a failed check blocks. The working PP1 version is on `main`.
+**Status (21/12/2026): the whole check is wired up.** Built and tested: the pre-filter, kubectl's grammar and syntax tree (`command/`), the effects on a throwaway copy (`effects/`), rules I1–I4 with Z3 (`solver/`), `verify.py`, the command line and `gate.check`. Still empty (`raise NotImplementedError`): the older `extractor.py`, `formulation.py` and parts of `evaluate.py`. The PP1 version is on `main`.
 
 ## Entry points
-- `verify.verify(command, state) -> Verdict`: M3's own entry point. Plain inputs, so it works with any agent's commands and can be tested on its own.
-- `gate.check(ProposedAction, snapshot=None, settings=None) -> SafetyVerdict`: the Argus adapter. M4's execution handler and the SREGym agent call it.
-- `python -m argus.safety --state STATE.json`: the command line.
+- `verify.verify(command, snapshot, copy_bin) -> Verdict`: M3's own entry point, for one command. Plain inputs, so it works with any agent's commands and can be tested on its own.
+- `verify.Verifier(snapshot, copy_bin).check(command) -> Verdict`: the same, for many commands on one running copy (starting a copy and loading the snapshot takes seconds). Call `stop()` when done.
+- `gate.check(ProposedAction, snapshot=None, settings=None) -> SafetyVerdict`: the Argus adapter. M4's execution handler and the SREGym agent call it. With no snapshot it reads one from `ARGUS_KUBE_CONTEXT` (read only) for each command.
+- `python -m argus.safety`: the command line (below).
+
+The copy needs Linux (WSL works) and the `kube-apiserver` and `etcd` binaries (v1.32.5 tested), in the folder `copy_bin`, `--copy-bin` or `ARGUS_M3_COPY_BIN`. Its working folder (`ARGUS_M3_COPY_WORK`, default `argus-m3-copy` in the temp folder) is deleted and made again on every start.
+
+## Command line
+```
+python -m argus.safety --context kind-kind --save-snapshot snap.json      # read the cluster (read only), then type commands
+python -m argus.safety --snapshot snap.json "kubectl scale deploy geo --replicas=0 -n hotel-reservation"
+```
+- One command: prints the decision, why, what it changes, any counterexample and the time per step. Exit code 0 = APPROVE, 1 = BLOCK, 2 = no snapshot.
+- No command: type one command per line; an empty line or Ctrl-D ends.
+- `--json` prints the whole verdict; `--formula` also prints what Z3 was asked.
+- A saved snapshot keeps the context's namespace and is never overwritten.
 
 ## Layout
 The top level is how you call M3. Each folder is one stage of the check.
@@ -25,9 +38,9 @@ safety/
 
 | Stage | File | What it does | Status |
 |---|---|---|---|
-| — | `verify.py` | Runs the stages in order and maps Z3's raw answer to APPROVE or BLOCK. | to rebuild |
-| — | `gate.py` | The Argus adapter. | to rebuild |
-| — | `__main__.py` | The command line. | to rebuild |
+| — | `verify.py` | Runs the stages in order and maps Z3's raw answer to APPROVE or BLOCK. Hides Secret values in the effects it returns. | built |
+| — | `gate.py` | The Argus adapter. | built |
+| — | `__main__.py` | The command line. | built |
 | — | `evaluate.py` | Detection and false-block rates with exact 95% CIs on a labelled corpus. | statistics kept; the rest to rebuild |
 | — | `policy.py` | The protected namespaces. | kept |
 | 0 | `command/prefilter.py` | One plain kubectl command? No pipes, compound commands, substitution, `$` or `#`, redirects, interactive or stdin forms, `config`. No LLM. | built |
@@ -60,7 +73,7 @@ safety/
 - A rule already broken before the command still passes if the command doesn't make it worse.
 
 ## Sandbox settings
-Environment variables, see `.env.example`:
+Environment variables, see `.env.example` (the copy's `ARGUS_M3_COPY_BIN` and `ARGUS_M3_COPY_WORK` are described above; they aren't in `.env.example` yet, which is shared):
 - `ARGUS_SOLVER_TIMEOUT_S` (default 5): wall-clock limit per check.
 - `ARGUS_SOLVER_MEMORY_MB` (default 512): address-space cap for the worker (Linux only). 256 MB was too small on Fedora (`MemoryError`).
 
