@@ -223,7 +223,28 @@ Anything less stays one cause, as before. The finish line records `second_cause`
 
 ## Measuring M2
 
-`eval/score.py` turns SREGym runs into the thesis numbers. It never touches the cluster.
+Two commands in `eval/` turn SREGym runs into the thesis numbers. Neither touches the cluster itself.
+
+**Run a batch** (`eval/batch.py`): one version of M2 on a list of problems, from WSL:
+
+```bash
+python -m argus.diagnosis.eval.batch --name sweep-on --sregym /mnt/d/Research/SREGym/SREGym \
+    --problems service_wrong_pod_selection_hotel_reservation --stages mitigation \
+    --switch ARGUS_M2_SWEEP=on --switch ARGUS_M2_TRAJECTORY=on
+```
+
+- It runs SREGym's documented command once per problem (`uv run main.py --agent argus --problem ... --internet-access open`, plus `--stages`, `--model`, `--judge-model`, `--attempts`, `--noise` when given).
+- It writes `experiments/<date>_m2_<name>/manifest.json`, rewritten after every problem:
+  - both commits, and whether this repo had uncommitted changes;
+  - the ARGUS_ switches;
+  - each problem's exact command, exit code and the SREGym results folder it made.
+- **Refused before anything runs:**
+  - a held-out problem without `--held-out`, and a dev problem with it, so a batch never mixes the splits;
+  - a problem the split doesn't name, or one listed twice;
+  - a switch that isn't `ARGUS_NAME=value`, or whose name looks like a key or secret (keys stay in the environment and are never recorded);
+  - a `--name` whose manifest already exists: a batch's record is never overwritten.
+- `--dry-run` prints the commands and the record, and runs nothing.
+- Turn on `ARGUS_M2_TRAJECTORY`, or the scores can't be tied to a version of M2.
 
 **Score** (`eval/score.py`):
 
@@ -231,7 +252,7 @@ Anything less stays one cause, as before. The finish line records `second_cause`
 python -m argus.diagnosis.eval.score experiments/<date>_m2_<name> --out experiments/<date>_m2_<name>/results
 ```
 
-It takes SREGym results folders, and writes `report.md`, `attempts.csv` (one row per attempt) and `summary.json`. Each attempt joins SREGym's row with the first M2 run in that attempt's `m2_trajectory.jsonl`: the answer SREGym graded. Later runs in the same file are M2's answers to M3's blocks, and are only counted.
+It takes SREGym results folders or batch folders, and writes `report.md`, `attempts.csv` (one row per attempt) and `summary.json`. Each attempt joins SREGym's row with the first M2 run in that attempt's `m2_trajectory.jsonl`: the answer SREGym graded. Later runs in the same file are M2's answers to M3's blocks, and are only counted.
 
 - **Splits:** dev, held-out and problems not in the split each get their own section; their numbers are never pooled.
 - **Versions:** a version is the preset, the switches that were on and the model (`ach_rca +sweep +eig · rules`). An attempt with no step log is `no M2 step log`.
