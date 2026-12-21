@@ -2,6 +2,8 @@
 
 DRAFT -> PRIOR -> (PLAN -> EXECUTE -> SCORE -> UPDATE -> DECIDE)* -> REHYPOTHESIZE or finish.
 With devil's advocate on, the first DECIDE that would stop runs the strongest rival's own read first.
+With explain-all on, the first DECIDE that would stop runs a read aimed at a failing component the
+cause doesn't explain (loop/coverage.py), if there is one.
 """
 
 import math
@@ -12,8 +14,16 @@ from pydantic import BaseModel, model_validator
 
 from argus.diagnosis.core.belief import BALANCED, H0, BeliefState
 from argus.diagnosis.core.config import DiagnosisConfig
-from argus.diagnosis.core.models import DiagContext, DiagnosisReport, Evidence, HypothesisSpec, Verdict
+from argus.diagnosis.core.models import (
+    Candidate,
+    DiagContext,
+    DiagnosisReport,
+    Evidence,
+    HypothesisSpec,
+    Verdict,
+)
 from argus.diagnosis.loop.balance import quoted, read_place, shuffled
+from argus.diagnosis.loop.coverage import coverage
 from argus.diagnosis.loop.generator import RuleGenerator
 from argus.diagnosis.loop.llm_generator import LLMGenerator
 from argus.diagnosis.loop.planner import Planner
@@ -100,6 +110,7 @@ class LoopResult:
     report: DiagnosisReport
     plans: list[dict] = field(default_factory=list)  # each PLAN choice by information gain (ARGUS_M2_EIG)
     challenge: dict | None = None  # the rival's read before the first stop (ARGUS_M2_DEVILS_ADVOCATE)
+    coverage: dict | None = None  # what the cause explained at the first stop (ARGUS_M2_EXPLAIN_ALL)
 
 
 class Controller:
@@ -134,6 +145,7 @@ class Controller:
         planner = Planner(self.llm) if cfg.plan_by_eig and cfg.use_eig else None  # None: favourite first
         plans: list[dict] = []
         challenge: dict | None = None  # devil's advocate: once, before the first stop
+        cover: dict | None = None  # explain-all: once, before the first stop
         tested: set[str] = set()
         rehyps = 0
         rounds = 1  # the first draft is round 1
@@ -141,7 +153,7 @@ class Controller:
 
         def finish(reason: str, low: bool = False) -> LoopResult:
             report = DiagnosisReport(stop_reason=reason, low_confidence=low, usage=dict(self.llm.usage))
-            return LoopResult(bs, hyps, evidence, report, plans, challenge)
+            return LoopResult(bs, hyps, evidence, report, plans, challenge, cover)
 
         def check(hyp: HypothesisSpec) -> bool:
             """EXECUTE, SCORE and UPDATE: run the hypothesis's test and weigh what it shows. False when
@@ -191,6 +203,22 @@ class Controller:
                         decision = bs.decide()
                         challenge["leader_after"] = bs.ranked()[0][0]
                         challenge["held"] = decision == "stop" and challenge["leader_after"] == leader
+                if decision == "stop" and cfg.explain_all and cover is None:
+                    leader = bs.ranked()[0][0]
+                    cause = hyps[leader].component
+                    cover = {"leader": leader, "cause": cause, **coverage(cause, ctx)}
+                    cover.update(gap=None, checked=None, evidence=None, leader_after=None, held=None)
+                    gap = None
+                    if len(evidence) < cfg.max_reads:  # nothing unexplained: _gap finds nothing
+                        gap = self._gap(cover["unexplained"], bs, hyps, evidence, ctx)
+                    if gap is not None:
+                        cover.update(gap=gap.component, checked=gap.id, evidence=f"E{len(evidence) + 1}")
+                        bs.revive(gap.id)  # a pruned guess must be in play for its own read to count
+                        if not check(gap):
+                            return finish("budget", low=True)
+                        decision = bs.decide()
+                        cover["leader_after"] = bs.ranked()[0][0]
+                        cover["held"] = decision == "stop" and cover["leader_after"] == leader
                 if decision == "stop":
                     return finish("confident")
                 # A low belief with rivals still untested just means we haven't looked yet;
@@ -217,6 +245,40 @@ class Controller:
         ran = {e.command for e in evidence}
         ranked = [h for h, _ in bs.ranked() if h != H0]
         return next((h for h in ranked[1:] if hyps[h].test not in ran), None)
+
+    def _gap(
+        self,
+        unexplained: list[str],
+        bs: BeliefState,
+        hyps: dict[str, HypothesisSpec],
+        evidence: list[Evidence],
+        ctx: DiagContext,
+    ) -> HypothesisSpec | None:
+        """Explain-all: a guess about a component the cause doesn't explain, whose test hasn't run. The
+        component M2 suspects most comes first (the candidates' order); its own best guess is used, pruned
+        ones too, else one is drafted for it and joins the belief like a rehypothesized guess."""
+        ran = {e.command for e in evidence}
+        order = [c.service for c in ctx.candidates if c.service in unexplained]
+        order += [c for c in unexplained if c not in order]
+        tried = {(h.component, h.fault) for h in hyps.values()} | {
+            (h.component, h.layer) for h in hyps.values()
+        }
+        for component in order:
+            mine = [h for h, _ in bs.ranked() if h != H0 and hyps[h].component == component]
+            usable = [h for h in mine if hyps[h].test not in ran]
+            if usable:
+                return hyps[usable[0]]
+            here = [c for c in ctx.candidates if c.service == component] or [Candidate(service=component)]
+            drafted = self.generator.draft(
+                ctx.model_copy(update={"candidates": here}), 1, tried, next_id=len(hyps) + 1
+            )
+            drafted = [h for h in drafted if h.component == component and h.test not in ran]
+            if drafted:
+                new = drafted[0]
+                hyps[new.id] = new
+                bs.add_hypotheses([new.id], {new.id: self._prior(new, ctx)})
+                return new
+        return None
 
     def _draft(self, ctx: DiagContext, hyps: dict[str, HypothesisSpec]) -> list[HypothesisSpec]:
         """New hypotheses that repeat nothing already tried; ids carry on from the last round."""

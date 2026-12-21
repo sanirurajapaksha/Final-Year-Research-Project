@@ -47,6 +47,12 @@ class DiagContext(BaseModel):
     kinds: dict[str, str] = {}
     # component -> the write that undoes what the sweep saw on it, when the sweep knows one
     repairs: dict[str, Repair] = {}
+    # What a cause must explain (loop/coverage.py): the components failing now, each with its problems
+    # as (source, text), where source is M1's signal source (k8s, log, metric, trace); and who calls whom
+    # (caller, callee), from M1's graph and from errors that name a crashing service.
+    failing: list[str] = []
+    problems: dict[str, list[tuple[str, str]]] = {}
+    links: list[tuple[str, str]] = []
 
 
 class HypothesisSpec(BaseModel):

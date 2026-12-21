@@ -32,6 +32,7 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_BALANCED_SCORING` | today's verdict weights and score prompt | `on`: mirror-image verdict weights capped at 5, a quote from the output for every support or refute, the case for and against each hypothesis, a mixed hypothesis order and less weight for a repeat read of one place (see Scoring below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_EIG` | M2 runs its favourite's read first | `on`: in the versions whose `use_eig` is set (`A3`, `A4`, `ach_rca`, `A5-hop`), M2 runs the read that best tells its hypotheses apart (see Planning below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_DEVILS_ADVOCATE` | M2 stops as soon as its stop rule is met | `on`: before it stops for the first time, M2 runs the test of its strongest rival, once (see Devil's advocate below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_EXPLAIN_ALL` | M2 stops without asking what its cause leaves unexplained | `on`: before it stops for the first time, M2 runs one read aimed at a failing component the cause doesn't explain, if there is one (see Explain every symptom below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. `use_eig` counts only with `ARGUS_M2_EIG=on`: without it, `A2` and `A3` run the same.
 
@@ -49,8 +50,9 @@ With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_
 | `plan` | with `ARGUS_M2_EIG=on`, just before the read it chose: why that read (see Planning below) |
 | `revive` | with `ARGUS_M2_DEVILS_ADVOCATE=on`, when the rival to check had been pruned: `revived`, the rival put back in play |
 | `devils_advocate` | with `ARGUS_M2_DEVILS_ADVOCATE=on`, just after the rival's read: the `leader`, the `rival`, the read (`evidence`), `leader_after` and `held` (whether M2 still stopped on the same leader) |
+| `coverage` | with `ARGUS_M2_EXPLAIN_ALL=on`, at the first stop: the `leader` and its component (`cause`), the failing components it `explained`, left `unexplained` and could not tell (`unlinked`), and when a read ran for one: the component (`gap`), the guess read (`checked`), the read (`evidence`), `leader_after` and `held`. Just after that read's update, or before the finish line when no read ran |
 | `llm_call` | one per model call in the loop: task, prompt version and hash, tokens, status |
-| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals`, and with devil's advocate `challenged_rival` and `challenge_held` |
+| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals`, with devil's advocate `challenged_rival` and `challenge_held`, and with explain-all `unexplained`, `gap_checked` and `gap_held` |
 
 A run that keeps a wrong first leader is anchored. Whether the first leader was wrong needs SREGym's answer, so the scoring script decides that, not M2. The fix, report and answer calls after the loop are not in the trajectory; the agent's run log counts every M2 model call.
 
@@ -180,3 +182,23 @@ So the first time M2 would stop, it first runs one more read: the test of the gu
 - If the rival's read shook the leader, M2 carries on as usual: more reads, new guesses, or a low-confidence answer when there's nothing left to test. If the rival now leads by enough to stop, M2 stops on the rival.
 
 It checks once per diagnosis, so it costs at most one read, and none when the read budget is spent or every rival's test has run. Every version of M2 gets it, so it is not a preset flag; `greedy` has no rivals, so it changes nothing there. The trajectory's `devils_advocate` line and the finish line's `challenged_rival` and `challenge_held` let the scoring script count how often the check overturned a stop and whether it was right to.
+
+## Explain every symptom
+
+With `ARGUS_M2_EXPLAIN_ALL=on`, M2 checks that its cause accounts for everything failing before it stops (`loop/coverage.py`). The stop rule says the reads fit the leader; it doesn't say the leader explains every component that is failing now. M2 can blame geo's crash while `user` has no endpoints, which a crash in geo can't cause. Then either the cause is wrong (geo only suffers from what is wrong in user) or there is a second fault. Both deserve a read before M2 stops.
+
+A failing component is explained by the cause when they are linked:
+
+- it is the cause;
+- it calls the cause, directly or through others (M1's call graph, and the errors that name a crashing service);
+- its own problem lines name the cause (`dial tcp mongodb-geo:27017: connection refused` names `mongodb-geo`);
+- the cause's own lines name it (a node that "runs ... (geo, rate)", a policy that "selects ... (geo)").
+
+With no such link it is unexplained, unless all it has is errors in its logs that name no component: a caller logs an error for whatever fails below it, so it can't say what would explain it. Those are counted apart, as `unlinked`, and never hold up a stop. Names match whole words, so `geo` is not found in `mongodb-geo`. A node or policy line names at most four workloads and counts the rest; those aren't linked by name.
+
+The first time M2 would stop with something unexplained, it first runs one read aimed at it: the component M2 suspects most comes first, and its best guess whose test hasn't run is used, pruned ones too (put back in play, a `revive` line). When it has none, one guess is drafted for that component alone and joins the belief like a rehypothesized guess. Every guess in play is graded on that read. Then:
+
+- If M2 would still stop on the same leader, it stops, and the leader has `held`: the unexplained component's own read cleared it.
+- If the read bore that component out, M2 carries on as usual: more reads, new guesses, or a low-confidence answer. Two causes at once are the next step (feature 15).
+
+It checks once per diagnosis, so it costs at most one read, and none when nothing is unexplained, the read budget is spent or no guess can be read. With devil's advocate on too, the rival is read first. Every version of M2 gets it: not a preset flag.
