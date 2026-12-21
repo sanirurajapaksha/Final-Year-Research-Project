@@ -1,9 +1,108 @@
+"""verify and Verifier: the steps wired together (plan v5 step 3).
+
+The cluster copy and the effects step are faked here (FakeCopy, fake effects), so these tests run on
+any OS. The facts step and Z3 in the sandboxed worker are real. The real copy is tested in
+test_cluster_copy.py and test_effects.py (Linux only).
+"""
+
 import pytest
 
-from argus.safety.verify import verify
+from argus.safety import verify as verify_module
+from argus.safety.command.kubectl_ast import ParseError
+from argus.safety.effects.cluster_copy import CopyError
+from argus.safety.effects.effects import CannotTell
+from argus.safety.solver.sandbox import SandboxOutcome
+from argus.safety.verify import Verifier, decision_for, mark_unread_kinds, reason_for, redacted, verify
 
 # An empty cluster, in the shape effects.cluster_copy.read_snapshot returns.
-SNAPSHOT = {"objects": [], "read": [], "unread": {}, "served_by_pods": []}
+EMPTY = {"objects": [], "read": [], "unread": {}, "served_by_pods": []}
+
+SCALE = "kubectl scale deployment geo --replicas=0 -n hr"
+
+
+def geo_app():
+    """A deployment geo in namespace hr with one ready pod, and no PodDisruptionBudget."""
+    deployment = {
+        "kind": "Deployment",
+        "metadata": {"name": "geo", "namespace": "hr"},
+        "spec": {"replicas": 1, "template": {"metadata": {"labels": {"app": "geo"}}, "spec": {}}},
+    }
+    replica_set = {
+        "kind": "ReplicaSet",
+        "metadata": {
+            "name": "geo-1",
+            "namespace": "hr",
+            "ownerReferences": [{"kind": "Deployment", "name": "geo"}],
+        },
+        "spec": {"replicas": 1},
+    }
+    pod = {
+        "kind": "Pod",
+        "metadata": {
+            "name": "geo-1-a",
+            "namespace": "hr",
+            "ownerReferences": [{"kind": "ReplicaSet", "name": "geo-1"}],
+        },
+        "spec": {},
+        "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+    }
+    return {"objects": [deployment, replica_set, pod], "read": [], "unread": {}, "served_by_pods": []}
+
+
+def replicas_change(after):
+    change = {"field": "spec.replicas", "before": 1, "after": after}
+    return [{"object": "Deployment hr/geo", "action": "changed", "changes": [change]}]
+
+
+class FakeCopy:
+    """Stands in for ClusterCopy: records what was done to it."""
+
+    made = []
+
+    def __init__(self, bin_dir, work_dir, namespace="default"):
+        self.namespace = namespace
+        self.api_paths = {}
+        self.incomplete_kinds = set()
+        self.started = 0
+        self.stopped = False
+        FakeCopy.made.append(self)
+
+    def start(self):
+        self.started = self.started + 1
+        return 5
+
+    def load(self, objects):
+        return []
+
+    def state(self):
+        return {}
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def fake_copy(monkeypatch):
+    FakeCopy.made = []
+    monkeypatch.setattr(verify_module, "ClusterCopy", FakeCopy)
+    return FakeCopy
+
+
+def effects_returning(found, note=""):
+    def fake_effects(copy, state, command):
+        return found, note
+
+    return fake_effects
+
+
+def effects_raising(error):
+    def fake_effects(copy, state, command):
+        raise error
+
+    return fake_effects
+
+
+# ---- step 0: the pre-filter ----
 
 
 @pytest.mark.parametrize(
@@ -16,7 +115,7 @@ SNAPSHOT = {"objects": [], "read": [], "unread": {}, "served_by_pods": []}
     ],
 )
 def test_prefilter_rejection_blocks_at_the_prefilter(command, reason_part):
-    verdict = verify(command, SNAPSHOT)
+    verdict = verify(command, EMPTY)
     assert verdict.decision == "BLOCK"
     assert verdict.stage == "prefilter"
     assert verdict.reason.startswith("pre-filter: ")
@@ -26,15 +125,204 @@ def test_prefilter_rejection_blocks_at_the_prefilter(command, reason_part):
     assert "prefilter" in verdict.timings_ms
 
 
-def test_command_that_passes_the_prefilter_is_still_blocked_until_the_next_steps_exist():
-    verdict = verify("kubectl scale deploy geo --replicas=2 -n hr", SNAPSHOT)
-    assert verdict.decision == "BLOCK"
-    assert verdict.stage != "prefilter"
-    assert "fail-closed" in verdict.reason
-    assert verdict.z3_result is None
-    assert "prefilter" in verdict.timings_ms
-
-
 def test_verdict_keeps_the_command_byte_exact():
     command = "kubectl annotate deploy geo -n hr note='a;b|c'"
-    assert verify(command, SNAPSHOT).command == command
+    assert verify(command, EMPTY).command == command
+
+
+# ---- the copy ----
+
+
+def test_without_copy_binaries_the_command_is_blocked():
+    verdict = verify(SCALE, EMPTY, copy_bin="")
+    assert verdict.decision == "BLOCK"
+    assert verdict.stage == "effects"
+    assert "no copy binaries" in verdict.reason
+
+
+def test_a_copy_that_does_not_start_blocks_the_command(monkeypatch):
+    class BrokenCopy(FakeCopy):
+        def start(self):
+            raise CopyError("etcd not found in /nowhere")
+
+    monkeypatch.setattr(verify_module, "ClusterCopy", BrokenCopy)
+    verdict = verify(SCALE, EMPTY, copy_bin="/nowhere")
+    assert verdict.decision == "BLOCK"
+    assert verdict.stage == "effects"
+    assert "could not start" in verdict.reason
+    assert "etcd not found" in verdict.reason
+
+
+def test_one_copy_serves_many_commands_and_its_start_up_times_go_in_the_first_verdict(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning([], "kubectl get only reads"))
+    verifier = Verifier(EMPTY, "/bin-dir", namespace="hr")
+    first = verifier.check("kubectl get pods -n hr")
+    second = verifier.check("kubectl get pods -n hr")
+    verifier.stop()
+    assert len(fake_copy.made) == 1
+    assert fake_copy.made[0].started == 1
+    assert fake_copy.made[0].namespace == "hr"
+    assert fake_copy.made[0].stopped is True
+    assert "copy_start" in first.timings_ms
+    assert "copy_start" not in second.timings_ms
+
+
+def test_verify_stops_the_copy_after_one_command(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning([]))
+    verify("kubectl get pods -n hr", EMPTY, copy_bin="/bin-dir")
+    assert fake_copy.made[0].stopped is True
+
+
+# ---- step 1: effects ----
+
+
+def test_a_command_that_changes_nothing_is_approved_with_the_note(fake_copy, monkeypatch):
+    note = 'the API server refused it: deployments.apps "nope" not found'
+    monkeypatch.setattr(verify_module, "effects", effects_returning([], note))
+    verdict = verify("kubectl scale deployment nope --replicas=0 -n hr", EMPTY, copy_bin="/bin-dir")
+    assert verdict.decision == "APPROVE"
+    assert verdict.z3_result == "unsat"
+    assert verdict.stage == "solver"
+    assert note in verdict.reason
+    assert verdict.effects == []
+
+
+@pytest.mark.parametrize(
+    ("error", "reason_part"),
+    [
+        (ParseError("unknown flag: --replica"), "kubectl would not accept it"),
+        (CannotTell("kubectl exec: its change happens inside a container"), "can't tell what it changes"),
+    ],
+)
+def test_effects_it_cannot_work_out_block_at_the_effects_step(fake_copy, monkeypatch, error, reason_part):
+    monkeypatch.setattr(verify_module, "effects", effects_raising(error))
+    verdict = verify(SCALE, EMPTY, copy_bin="/bin-dir")
+    assert verdict.decision == "BLOCK"
+    assert verdict.stage == "effects"
+    assert reason_part in verdict.reason
+    assert verdict.z3_result is None
+
+
+def test_a_copy_failure_blocks_and_the_next_command_gets_a_fresh_copy(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_raising(CopyError("could not put the copy back")))
+    verifier = Verifier(EMPTY, "/bin-dir")
+    verdict = verifier.check(SCALE)
+    assert verdict.decision == "BLOCK"
+    assert "the cluster copy failed: CopyError" in verdict.reason
+    assert fake_copy.made[0].stopped is True
+    assert verifier.copy is None
+
+    monkeypatch.setattr(verify_module, "effects", effects_returning([]))
+    assert verifier.check("kubectl get pods").decision == "APPROVE"
+    assert len(fake_copy.made) == 2
+    verifier.stop()
+
+
+# ---- steps 2-4: facts, Z3 and the decision ----
+
+
+def test_scaling_the_only_ready_pod_away_is_blocked_with_a_counterexample(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(0)))
+    verdict = verify(SCALE, geo_app(), copy_bin="/bin-dir")
+    assert verdict.decision == "BLOCK"
+    assert verdict.z3_result == "sat"
+    assert verdict.stage == "solver"
+    assert "I1 Deployment hr/geo" in verdict.violated_invariants
+    assert verdict.counterexample["I1 Deployment hr/geo"]["replicas after"] == 0
+    assert verdict.reason.startswith("breaks ")
+    assert verdict.formula is not None
+    assert verdict.effects == replicas_change(0)
+    for stage in ["prefilter", "effects", "facts", "solver", "z3"]:
+        assert stage in verdict.timings_ms
+
+
+def test_scaling_up_is_approved(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(3)))
+    verdict = verify("kubectl scale deployment geo --replicas=3 -n hr", geo_app(), copy_bin="/bin-dir")
+    assert verdict.decision == "APPROVE"
+    assert verdict.z3_result == "unsat"
+    assert verdict.violated_invariants == []
+    assert verdict.counterexample is None
+
+
+def test_a_solver_timeout_blocks_fail_closed(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(3)))
+
+    def timed_out(request, timeout_s, memory_mb):
+        return SandboxOutcome(None, "timeout after 5.0 s")
+
+    monkeypatch.setattr(verify_module.sandbox, "run", timed_out)
+    verdict = verify("kubectl scale deployment geo --replicas=3 -n hr", geo_app(), copy_bin="/bin-dir")
+    assert verdict.decision == "BLOCK"
+    assert verdict.stage == "solver"
+    assert verdict.z3_result is None
+    assert "timeout" in verdict.reason
+    assert "fail-closed" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("z3_result", "decision"),
+    [("unsat", "APPROVE"), ("sat", "BLOCK"), ("unknown", "BLOCK"), (None, "BLOCK"), ("UNSAT", "BLOCK")],
+)
+def test_only_unsat_approves(z3_result, decision):
+    assert decision_for(z3_result) == decision
+
+
+def test_reason_for_each_solver_answer():
+    assert (
+        reason_for({"z3_result": "sat", "violated_invariants": ["I1 a", "I3 a"]}, "") == "breaks I1 a, I3 a"
+    )
+    assert (
+        reason_for({"z3_result": "unsat", "checked_invariants": ["I2 a"]}, "")
+        == "no rule can break (1 checked)"
+    )
+    assert "fail-closed" in reason_for({"z3_result": "unknown"}, "")
+    assert reason_for({"z3_result": None, "error": "bad fact"}, "") == "solver error: bad fact (fail-closed)"
+
+
+def test_reason_adds_the_note_rules_broken_before_and_guessed_facts():
+    result = {
+        "z3_result": "unsat",
+        "checked_invariants": ["I1 a"],
+        "pre_state_violations": ["I3 a"],
+        "missing_facts": ["a: min_replicas"],
+    }
+    reason = reason_for(result, "the API server refused it")
+    assert "; the API server refused it" in reason
+    assert "already broken before the command: I3 a" in reason
+    assert "Z3 took the worst value: a: min_replicas" in reason
+
+
+# ---- helpers ----
+
+
+def test_secret_values_are_hidden_but_the_fields_stay():
+    found = [
+        {"object": "Secret hr/db", "action": "created", "body": {"data": {"password": "c2VjcmV0"}}},
+        {
+            "object": "Secret hr/old",
+            "action": "changed",
+            "changes": [{"field": "data.token", "before": "YQ==", "after": "Yg=="}],
+        },
+        {
+            "object": "ConfigMap hr/cfg",
+            "action": "changed",
+            "changes": [{"field": "data.mode", "before": "a", "after": "b"}],
+        },
+    ]
+    shown = redacted(found)
+    assert shown[0]["body"] == "(hidden)"
+    assert shown[1]["changes"] == [{"field": "data.token", "before": "(hidden)", "after": "(hidden)"}]
+    assert shown[2] == found[2]
+    assert found[0]["body"] == {"data": {"password": "c2VjcmV0"}}
+
+
+def test_kinds_the_snapshot_could_not_read_are_marked_incomplete():
+    copy = FakeCopy("", "")
+    copy.api_paths = {
+        "apps/v1 Deployment": ("deployments", True),
+        "v1 Secret": ("secrets", True),
+        "v1 Pod": ("pods", True),
+    }
+    mark_unread_kinds(copy, {"deployments.apps": "forbidden", "secrets": "forbidden"})
+    assert copy.incomplete_kinds == {"Deployment", "Secret"}

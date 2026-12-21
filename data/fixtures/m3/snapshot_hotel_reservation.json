@@ -1,17 +1,30 @@
 {
-  "_note": "Hand-written fixture for M3 tests and demos. Not recorded from a cluster.",
-  "captured_at": "2026-10-10T00:00:00Z",
-  "deployments": [
-    {"namespace": "hotel-reservation", "name": "geo", "replicas": 3, "min_replicas": 2, "max_unavailable": 1},
-    {"namespace": "hotel-reservation", "name": "frontend", "replicas": 2, "min_replicas": 1, "max_unavailable": 2},
-    {"namespace": "hotel-reservation", "name": "search", "replicas": 2},
-    {"namespace": "hotel-reservation", "name": "rate", "replicas": 0, "min_replicas": 2, "max_unavailable": 1},
-    {"namespace": "hotel-reservation", "name": "profile", "replicas": 2, "min_replicas": 1, "max_unavailable": "50%"},
-    {"namespace": "kube-system", "name": "coredns", "replicas": 2, "min_replicas": 1, "max_unavailable": 1}
-  ],
-  "pvcs": [
-    {"namespace": "hotel-reservation", "name": "geo-pvc", "in_use": true},
-    {"namespace": "hotel-reservation", "name": "old-pvc", "in_use": false},
-    {"namespace": "hotel-reservation", "name": "mystery-pvc"}
+  "_note": "Hand-written fixture for tests that call the real gate.check. Not recorded from a cluster. Same shape as read_snapshot's result. geo runs 3 replicas and its PodDisruptionBudget needs 2 available, so scaling geo to 2 is approved and scaling it to 1 is blocked (I1).",
+  "namespace": "default",
+  "read": ["namespaces", "deployments.apps", "poddisruptionbudgets.policy"],
+  "unread": {},
+  "served_by_pods": [],
+  "objects": [
+    {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "default"}},
+    {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "hotel-reservation"}},
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {"name": "geo", "namespace": "hotel-reservation", "uid": "uid-geo"},
+      "spec": {
+        "replicas": 3,
+        "selector": {"matchLabels": {"app": "geo"}},
+        "template": {
+          "metadata": {"labels": {"app": "geo"}},
+          "spec": {"containers": [{"name": "geo", "image": "example.invalid/geo:1"}]}
+        }
+      }
+    },
+    {
+      "apiVersion": "policy/v1",
+      "kind": "PodDisruptionBudget",
+      "metadata": {"name": "geo", "namespace": "hotel-reservation", "uid": "uid-geo-pdb"},
+      "spec": {"minAvailable": 2, "selector": {"matchLabels": {"app": "geo"}}}
+    }
   ]
 }
