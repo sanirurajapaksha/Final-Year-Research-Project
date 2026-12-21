@@ -124,6 +124,7 @@ def to_events(
                 "balanced_scoring": cfg.balanced_scoring,
                 "plan_by_eig": cfg.plan_by_eig,  # with use_eig: PLAN by information gain
                 "devils_advocate": cfg.devils_advocate,  # a rival's own read before the first stop
+                "two_causes": cfg.two_causes,  # two independent causes, each borne out
                 "explain_all": cfg.explain_all,  # a read where the cause explains nothing, before the stop
             },
         }
@@ -232,6 +233,8 @@ def anchoring(result: LoopResult, top: str | None) -> dict:
         "unexplained": cover.get("unexplained"),
         "gap_checked": cover.get("gap"),
         "gap_held": cover.get("held"),
+        "second_cause": result.second,
+        "second_component": _component(result, result.second),
     }
 
 

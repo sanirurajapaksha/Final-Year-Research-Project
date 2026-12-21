@@ -200,14 +200,27 @@ def to_result(
                 hypotheses[0].evidence.append(note)
             elif note:
                 hypotheses[0].evidence.append(note)
+        second = result.hypotheses[result.second] if result.second else None
+        if second is not None:  # ARGUS_M2_TWO_CAUSES: a second, independent cause, with its own fix
+            hypotheses[0].root_cause = f"{top.label()}; and, independently, {second.label()}"
+            other = fixer.propose(second, ctx, result.evidence, blocked)
+            if other.action is not None and other.action.command not in {a.command for a in actions}:
+                actions.append(other.action)
+            elif other.note:
+                hypotheses[0].evidence.append(f"Second cause {second.component}: {other.note}")
         reads, verdicts = [*result.evidence, *lookups], top_verdicts(result.belief.history, top.id)
         if judge_answer:
             # ANSWER: the decided diagnosis as an RCA judge checks it (where, what with its values, effect),
             # in place of the report, whose fix and "what it affects" a judge could read as blaming others.
-            answer = AnswerWriter(fixer.llm).write(top, confirmed(result), reads, verdicts, ctx)
-            text, source = answer.text, answer.source
+            writer = AnswerWriter(fixer.llm)
+            answer = writer.write(top, confirmed(result), reads, verdicts, ctx)
+            text, source, facts = answer.text, answer.source, answer.facts
+            if second is not None:  # both causes, each with its own facts first, so the judge sees both
+                more = writer.write(second, True, reads, top_verdicts(result.belief.history, second.id), ctx)
+                text += f" Second, independent fault: {more.text}"
+                facts = [*facts[:2], *more.facts[:2], *facts[2:], *more.facts[2:]]
             hypotheses[0].root_cause = text
-            hypotheses[0].evidence[:0] = answer.facts
+            hypotheses[0].evidence[:0] = facts
         else:
             # REPORT: the decided diagnosis and fix in plain words, first in the top hypothesis's evidence.
             text, source = ReportWriter(fixer.llm).write(
@@ -222,18 +235,22 @@ def to_result(
                 ctx,
             )
             hypotheses[0].evidence.insert(0, f"Report ({source}): {text}")
+            if second is not None:
+                p = dict(ranked)[second.id]
+                hypotheses[0].evidence.insert(1, f"Second, independent cause ({p:.0%}): {second.label()}")
         result.report.report_text, result.report.report_source = text, source
     kept = [a for a in actions if a.command not in blocked]
     return DiagnosisResult(hypotheses=hypotheses, actions=kept)
 
 
 def confirmed(result: LoopResult) -> bool:
-    """The loop stopped because one real hypothesis clearly beat the others and H0 ("none of these").
+    """The loop stopped because one real hypothesis clearly beat the others and H0 ("none of these"),
+    or, with ARGUS_M2_TWO_CAUSES, because two independent ones were each borne out (loop/two_causes.py).
 
     Only then may M2 propose a write. Running out of hypotheses or budget, or every read failing,
     ends with low confidence: the top hypothesis is then just the least-refuted guess.
     """
-    return result.report.stop_reason == "confident" and not result.report.low_confidence
+    return result.report.stop_reason in ("confident", "two causes") and not result.report.low_confidence
 
 
 def worth_a_tentative_fix(result: LoopResult) -> bool:

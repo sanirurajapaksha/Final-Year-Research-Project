@@ -33,6 +33,7 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_EIG` | M2 runs its favourite's read first | `on`: in the versions whose `use_eig` is set (`A3`, `A4`, `ach_rca`, `A5-hop`), M2 runs the read that best tells its hypotheses apart (see Planning below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_DEVILS_ADVOCATE` | M2 stops as soon as its stop rule is met | `on`: before it stops for the first time, M2 runs the test of its strongest rival, once (see Devil's advocate below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_EXPLAIN_ALL` | M2 stops without asking what its cause leaves unexplained | `on`: before it stops for the first time, M2 runs one read aimed at a failing component the cause doesn't explain, if there is one (see Explain every symptom below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_TWO_CAUSES` | M2 answers with one cause | `on`: when the top guess and a guess about a component it doesn't explain were each borne out by their own reads, both are the answer, each with its fix (see Two causes below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. `use_eig` counts only with `ARGUS_M2_EIG=on`: without it, `A2` and `A3` run the same.
 
@@ -52,7 +53,7 @@ With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_
 | `devils_advocate` | with `ARGUS_M2_DEVILS_ADVOCATE=on`, just after the rival's read: the `leader`, the `rival`, the read (`evidence`), `leader_after` and `held` (whether M2 still stopped on the same leader) |
 | `coverage` | with `ARGUS_M2_EXPLAIN_ALL=on`, at the first stop: the `leader` and its component (`cause`), the failing components it `explained`, left `unexplained` and could not tell (`unlinked`), and when a read ran for one: the component (`gap`), the guess read (`checked`), the read (`evidence`), `leader_after` and `held`. Just after that read's update, or before the finish line when no read ran |
 | `llm_call` | one per model call in the loop: task, prompt version and hash, tokens, status |
-| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals`, with devil's advocate `challenged_rival` and `challenge_held`, and with explain-all `unexplained`, `gap_checked` and `gap_held` |
+| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals`, with devil's advocate `challenged_rival` and `challenge_held`, with explain-all `unexplained`, `gap_checked` and `gap_held`, and with two causes `second_cause` and `second_component` |
 
 A run that keeps a wrong first leader is anchored. Whether the first leader was wrong needs SREGym's answer, so the scoring script decides that, not M2. The fix, report and answer calls after the loop are not in the trajectory; the agent's run log counts every M2 model call.
 
@@ -199,6 +200,23 @@ With no such link it is unexplained, unless all it has is errors in its logs tha
 The first time M2 would stop with something unexplained, it first runs one read aimed at it: the component M2 suspects most comes first, and its best guess whose test hasn't run is used, pruned ones too (put back in play, a `revive` line). When it has none, one guess is drafted for that component alone and joins the belief like a rehypothesized guess. Every guess in play is graded on that read. Then:
 
 - If M2 would still stop on the same leader, it stops, and the leader has `held`: the unexplained component's own read cleared it.
-- If the read bore that component out, M2 carries on as usual: more reads, new guesses, or a low-confidence answer. Two causes at once are the next step (feature 15).
+- If the read bore that component out, M2 carries on as usual: more reads, new guesses, or a low-confidence answer. With `ARGUS_M2_TWO_CAUSES=on`, a component borne out this way can be a second cause (see Two causes below).
 
 It checks once per diagnosis, so it costs at most one read, and none when nothing is unexplained, the read budget is spent or no guess can be read. With devil's advocate on too, the rival is read first. Every version of M2 gets it: not a preset flag.
+
+## Two causes
+
+With `ARGUS_M2_TWO_CAUSES=on`, M2 can answer with two independent causes (`loop/two_causes.py`). Its beliefs add up to one: they assume one root cause. With two faults present, the belief can't hold both. Either it splits and neither reaches the stop rule, so M2 reads on and answers with low confidence, or the first cause keeps nearly all of it and a guess about the second, drafted later (by the explain-all read, say), stays small however well its reads bear it out. So the belief share can't say whether a second cause is real. Each guess's own evidence can: the product of the multipliers the reads gave it, which normalising never changes.
+
+SREGym's judge asks whether the diagnosis names every component the ground truth names, and also whether it blames any other, so a second cause is named only when the reads show it. At every DECIDE, the top guess and another guess are both the answer when:
+
+- **borne out:** each one's own read supported it (weak or strong), no read strongly refuted it, and all its reads together back it at least as much as one strong-support does (4, or 5 with balanced scoring; a damped read counts for less);
+- **independent:** each one's component is one the other doesn't explain (see Explain every symptom): neither calls the other, and neither's problem lines name the other.
+
+The second cause is the guess M2 believes most after the top one that meets both. The loop then stops with `two causes`, which counts as confirmed:
+
+- the top hypothesis's `root_cause` names both (`geo [resources] ...; and, independently, user [k8s-network] ...`), and a line after the report gives the second one;
+- with `ARGUS_M2_JUDGE_ANSWER=on`, the answer states both (`... Second, independent fault: ...`), and the evidence starts with two of the cluster's lines about each, so the five lines the judge reads cover both;
+- each cause gets its own fix; a second fix that repeats the first is sent once.
+
+Anything less stays one cause, as before. The finish line records `second_cause` and `second_component`. Every version of M2 gets the switch: not a preset flag.

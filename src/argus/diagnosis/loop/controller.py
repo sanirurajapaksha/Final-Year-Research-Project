@@ -3,7 +3,9 @@
 DRAFT -> PRIOR -> (PLAN -> EXECUTE -> SCORE -> UPDATE -> DECIDE)* -> REHYPOTHESIZE or finish.
 With devil's advocate on, the first DECIDE that would stop runs the strongest rival's own read first.
 With explain-all on, the first DECIDE that would stop runs a read aimed at a failing component the
-cause doesn't explain (loop/coverage.py), if there is one.
+cause doesn't explain (loop/coverage.py), if there is one. With two causes on, every DECIDE also ends the
+loop when the top guess and a guess about a component it doesn't explain were each borne out by their own
+reads (loop/two_causes.py): both are the answer.
 """
 
 import math
@@ -27,6 +29,7 @@ from argus.diagnosis.loop.coverage import coverage
 from argus.diagnosis.loop.generator import RuleGenerator
 from argus.diagnosis.loop.llm_generator import LLMGenerator
 from argus.diagnosis.loop.planner import Planner
+from argus.diagnosis.loop.two_causes import second_cause
 from argus.diagnosis.ports.base import LLMClient, LLMUnavailable, ReadExecutor, guarded_run
 from argus.diagnosis.ports.fakes import NoLLM, NullReadExecutor
 from argus.diagnosis.prompts import READ_OUTPUT_CAP, clean
@@ -111,6 +114,7 @@ class LoopResult:
     plans: list[dict] = field(default_factory=list)  # each PLAN choice by information gain (ARGUS_M2_EIG)
     challenge: dict | None = None  # the rival's read before the first stop (ARGUS_M2_DEVILS_ADVOCATE)
     coverage: dict | None = None  # what the cause explained at the first stop (ARGUS_M2_EXPLAIN_ALL)
+    second: str | None = None  # the second, independent cause beside the top guess (ARGUS_M2_TWO_CAUSES)
 
 
 class Controller:
@@ -151,9 +155,9 @@ class Controller:
         rounds = 1  # the first draft is round 1
         deadline = time.monotonic() + cfg.wall_clock_s
 
-        def finish(reason: str, low: bool = False) -> LoopResult:
+        def finish(reason: str, low: bool = False, second: str | None = None) -> LoopResult:
             report = DiagnosisReport(stop_reason=reason, low_confidence=low, usage=dict(self.llm.usage))
-            return LoopResult(bs, hyps, evidence, report, plans, challenge, cover)
+            return LoopResult(bs, hyps, evidence, report, plans, challenge, cover, second)
 
         def check(hyp: HypothesisSpec) -> bool:
             """EXECUTE, SCORE and UPDATE: run the hypothesis's test and weigh what it shows. False when
@@ -219,6 +223,10 @@ class Controller:
                         decision = bs.decide()
                         cover["leader_after"] = bs.ranked()[0][0]
                         cover["held"] = decision == "stop" and cover["leader_after"] == leader
+                # Two causes: whether or not the top guess would stop alone, a second one it doesn't explain
+                # may be borne out too (by the explain-all read, say): then both are the answer.
+                if cfg.two_causes and (second := second_cause(bs, hyps, evidence, ctx)) is not None:
+                    return finish("two causes", second=second)
                 if decision == "stop":
                     return finish("confident")
                 # A low belief with rivals still untested just means we haven't looked yet;

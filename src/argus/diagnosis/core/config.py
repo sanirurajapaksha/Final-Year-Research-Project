@@ -27,9 +27,8 @@ BALANCED_SCORING_SWITCH = "ARGUS_M2_BALANCED_SCORING"  # on: mirror-image weight
 EIG_SWITCH = "ARGUS_M2_EIG"  # on: PLAN runs the most telling read, in the versions whose use_eig is set
 DEVILS_ADVOCATE_SWITCH = "ARGUS_M2_DEVILS_ADVOCATE"  # on: before the first stop, a rival's own read runs
 SECOND_LOOK_SWITCH = "ARGUS_M2_SECOND_LOOK"  # on: a problem only minutes old is swept again before it counts
-EXPLAIN_ALL_SWITCH = (
-    "ARGUS_M2_EXPLAIN_ALL"  # on: before the first stop, a read where the cause explains nothing
-)
+EXPLAIN_ALL_SWITCH = "ARGUS_M2_EXPLAIN_ALL"  # on: before the first stop, read what the cause leaves out
+TWO_CAUSES_SWITCH = "ARGUS_M2_TWO_CAUSES"  # on: two independent causes, each borne out, are both the answer
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -130,6 +129,10 @@ class DiagnosisConfig:
     # guess for it if none is left to test. None reads ARGUS_M2_EXPLAIN_ALL (off unless set). Every version
     # of M2 gets it: not a preset flag.
     explain_all: bool | None = None
+    # Two causes at once: when the top guess and another one about a component it doesn't explain were
+    # each borne out by their own read and together hold most of the belief, M2 stops with both as the
+    # answer (loop/two_causes.py). None reads ARGUS_M2_TWO_CAUSES (off unless set). Not a preset flag.
+    two_causes: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -163,6 +166,8 @@ class DiagnosisConfig:
             object.__setattr__(self, "devils_advocate", _switch_on(DEVILS_ADVOCATE_SWITCH))
         if self.explain_all is None:
             object.__setattr__(self, "explain_all", _switch_on(EXPLAIN_ALL_SWITCH))
+        if self.two_causes is None:
+            object.__setattr__(self, "two_causes", _switch_on(TWO_CAUSES_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")
