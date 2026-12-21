@@ -65,7 +65,19 @@ def adapt(context: SemanticContext, namespace: str, scheme: Scheme = "almanac") 
         failing_path=path,
         node_status={n.name: n.k8s_status for n in context.nodes if n.k8s_status},
         notes=context.notes,
+        failing=list(context.failing_services),
+        problems=_problems(context),
+        links=list(context.dependencies),
     )
+
+
+def _problems(context: SemanticContext) -> dict[str, list[tuple[str, str]]]:
+    """Each failing service's own signals as (source, evidence); ("m1", "") when M1 sent none."""
+    problems: dict[str, list[tuple[str, str]]] = {s: [] for s in context.failing_services}
+    for signal in context.kept_signals:
+        if signal.service in problems:
+            problems[signal.service].append((signal.source, signal.evidence))
+    return {s: found or [("m1", "")] for s, found in problems.items()}
 
 
 def with_crashing_services(context: SemanticContext) -> SemanticContext:

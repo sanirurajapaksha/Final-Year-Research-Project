@@ -26,6 +26,9 @@ JUDGE_ANSWER_SWITCH = "ARGUS_M2_JUDGE_ANSWER"  # on: the top hypothesis is state
 BALANCED_SCORING_SWITCH = "ARGUS_M2_BALANCED_SCORING"  # on: mirror-image weights, quoted LLM verdicts
 EIG_SWITCH = "ARGUS_M2_EIG"  # on: PLAN runs the most telling read, in the versions whose use_eig is set
 DEVILS_ADVOCATE_SWITCH = "ARGUS_M2_DEVILS_ADVOCATE"  # on: before the first stop, a rival's own read runs
+SECOND_LOOK_SWITCH = "ARGUS_M2_SECOND_LOOK"  # on: a problem only minutes old is swept again before it counts
+EXPLAIN_ALL_SWITCH = "ARGUS_M2_EXPLAIN_ALL"  # on: before the first stop, read what the cause leaves out
+TWO_CAUSES_SWITCH = "ARGUS_M2_TWO_CAUSES"  # on: two independent causes, each borne out, are both the answer
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -97,6 +100,11 @@ class DiagnosisConfig:
     # (loop/logs.py). A separate switch because SREGym's run log keeps every read's raw output. None reads
     # ARGUS_M2_SWEEP_LOGS (off unless set). On without the sweep stops the run. Not a preset flag.
     sweep_logs: bool | None = None
+    # With the sweep: when some component's every problem began only moments ago (new errors in its logs,
+    # pods newly not ready), wait until a passing one (noise, a blip) would be over and sweep again; what
+    # is gone by then is past only (loop/second_look.py). Costs up to 3.5 minutes when it waits. None reads
+    # ARGUS_M2_SECOND_LOOK (off unless set). On without the sweep stops the run. Not a preset flag.
+    second_look: bool | None = None
     # State the top hypothesis the way an RCA judge checks it (loop/answer.py): the kind, name and
     # namespace of the origin, what is wrong with its exact values, and its effect without naming other
     # components. It replaces the report. None reads ARGUS_M2_JUDGE_ANSWER (off unless set). It changes
@@ -116,6 +124,15 @@ class DiagnosisConfig:
     # run, and stops only if its leader still stands. None reads ARGUS_M2_DEVILS_ADVOCATE (off unless set).
     # Every version of M2 gets it, so its effect is measured on its own: not a preset flag.
     devils_advocate: bool | None = None
+    # Explain every symptom: when M2 would stop for the first time but some component failing now is not
+    # linked to the cause (loop/coverage.py), it first runs one read aimed at that component, drafting a
+    # guess for it if none is left to test. None reads ARGUS_M2_EXPLAIN_ALL (off unless set). Every version
+    # of M2 gets it: not a preset flag.
+    explain_all: bool | None = None
+    # Two causes at once: when the top guess and another one about a component it doesn't explain were
+    # each borne out by their own read and together hold most of the belief, M2 stops with both as the
+    # answer (loop/two_causes.py). None reads ARGUS_M2_TWO_CAUSES (off unless set). Not a preset flag.
+    two_causes: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -135,6 +152,10 @@ class DiagnosisConfig:
             object.__setattr__(self, "sweep_logs", _switch_on(SWEEP_LOGS_SWITCH))
         if self.sweep_logs and not self.sweep:  # the logs are read by the sweep: alone they'd be lost
             raise ValueError(f"{SWEEP_LOGS_SWITCH} reads logs during the sweep: turn {SWEEP_SWITCH} on too")
+        if self.second_look is None:
+            object.__setattr__(self, "second_look", _switch_on(SECOND_LOOK_SWITCH))
+        if self.second_look and not self.sweep:  # it looks again at what the sweep saw
+            raise ValueError(f"{SECOND_LOOK_SWITCH} sweeps a second time: turn {SWEEP_SWITCH} on too")
         if self.judge_answer is None:
             object.__setattr__(self, "judge_answer", _switch_on(JUDGE_ANSWER_SWITCH))
         if self.balanced_scoring is None:
@@ -143,6 +164,10 @@ class DiagnosisConfig:
             object.__setattr__(self, "plan_by_eig", _switch_on(EIG_SWITCH))
         if self.devils_advocate is None:
             object.__setattr__(self, "devils_advocate", _switch_on(DEVILS_ADVOCATE_SWITCH))
+        if self.explain_all is None:
+            object.__setattr__(self, "explain_all", _switch_on(EXPLAIN_ALL_SWITCH))
+        if self.two_causes is None:
+            object.__setattr__(self, "two_causes", _switch_on(TWO_CAUSES_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")

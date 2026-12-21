@@ -192,6 +192,8 @@ def log_findings(
     for read in plan(pods, ranks, namespace):
         output = _read_text(reads, read.command, report)
         errors = error_lines(output, report.at, ip_names) if output is not None else []
+        if output is not None:
+            report.logs_read.add(read.workload)
         if errors:
             made.append(_finding(read, errors, read.workload in ranks))
     made.sort(key=lambda pair: (pair[1].rank, -pair[0]))  # within a rank, the earliest errors first
@@ -258,7 +260,11 @@ def _finding(read: _LogRead, errors: list[LogError], unhealthy: bool) -> tuple[f
     fatal = shown[0].level == "fatal"
     rank = (10 if fatal else 11) if now else 23
     started = max(e.first_s or 0.0 for e in shown)
-    return started, Finding(read.workload, "log_fatal" if fatal else "log_error", text, now, rank)
+    finding = Finding(read.workload, "log_fatal" if fatal else "log_error", text, now, rank)
+    if now and not read.crashed:  # when the errors logged now began, and the latest one
+        finding.started_s = max(e.first_s for e in recent if e.first_s is not None)
+        finding.last_s = min(e.last_s for e in recent if e.last_s is not None)
+    return started, finding
 
 
 def _kind(error: LogError) -> str:

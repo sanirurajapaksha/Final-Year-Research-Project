@@ -119,10 +119,13 @@ def to_events(
                 "generator": cfg.generator,
                 "sweep": cfg.sweep,
                 "sweep_logs": cfg.sweep_logs,
+                "second_look": cfg.second_look,
                 "judge_answer": cfg.judge_answer,
                 "balanced_scoring": cfg.balanced_scoring,
                 "plan_by_eig": cfg.plan_by_eig,  # with use_eig: PLAN by information gain
                 "devils_advocate": cfg.devils_advocate,  # a rival's own read before the first stop
+                "two_causes": cfg.two_causes,  # two independent causes, each borne out
+                "explain_all": cfg.explain_all,  # a read where the cause explains nothing, before the stop
             },
         }
     ]
@@ -132,6 +135,7 @@ def to_events(
     evidence = {e.id: e for e in result.evidence}
     plans = {p["evidence"]: p for p in result.plans}  # ARGUS_M2_EIG: why each read was chosen
     challenge = result.challenge  # ARGUS_M2_DEVILS_ADVOCATE: its line goes just after the read it ran
+    cover = result.coverage  # ARGUS_M2_EXPLAIN_ALL: its line goes just after its read, or before the end
     for step, before, leader in _leaders(result.belief.history):
         if step.get("evidence") in plans:  # the choice goes just before the read it chose
             events.append({"run": run, "event": "plan", **plans[step["evidence"]]})
@@ -161,6 +165,11 @@ def to_events(
         if challenge and step.get("evidence") == challenge["evidence"]:
             events.append({"run": run, "event": "devils_advocate", **challenge})
             challenge = None
+        if cover and cover["evidence"] is not None and step.get("evidence") == cover["evidence"]:
+            events.append({"run": run, "event": "coverage", **cover})
+            cover = None
+    if cover:  # no read ran for it (nothing unexplained, or none to run), or the time ran out first
+        events.append({"run": run, "event": "coverage", **cover})
     if challenge:  # the time ran out before its read was weighed: no update line to follow
         events.append({"run": run, "event": "devils_advocate", **challenge})
     events += [{"run": run, "event": "llm_call", **call} for call in calls or []]
@@ -197,9 +206,12 @@ def anchoring(result: LoopResult, top: str | None) -> dict:
     changed hands, H0 included. reads_on_leader / reads_on_rivals: reads aimed at the leader of the
     moment vs at a rival. challenged_rival / challenge_held: with devil's advocate, the rival read before
     the first stop and whether M2 still stopped on the same leader after it (None: no check ran, or the
-    time ran out before it counted).
+    time ran out before it counted). unexplained / gap_checked / gap_held: with explain-all, the failing
+    components the cause didn't explain at the first stop, the one read about, and whether M2 still
+    stopped on the same leader after it.
     """
     challenge = result.challenge or {}
+    cover = result.coverage or {}
     steps = _leaders(result.belief.history)
     leaders = [leader for _, _, leader in steps]
     tested = {e.id: e.hyp_id for e in result.evidence}
@@ -218,6 +230,11 @@ def anchoring(result: LoopResult, top: str | None) -> dict:
         "reads_on_rivals": len(aims) - sum(aims),
         "challenged_rival": challenge.get("rival"),
         "challenge_held": challenge.get("held"),
+        "unexplained": cover.get("unexplained"),
+        "gap_checked": cover.get("gap"),
+        "gap_held": cover.get("held"),
+        "second_cause": result.second,
+        "second_component": _component(result, result.second),
     }
 
 

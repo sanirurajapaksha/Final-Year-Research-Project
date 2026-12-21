@@ -27,10 +27,13 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_TRAJECTORY` | no step-by-step log | `on`: each diagnosis logs every step of the loop (see Trajectory below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_SWEEP` | M2 knows only what M1 sends | `on`: before guessing, M2 reads the namespace and the nodes, volumes and network policies under it itself (see Sweep below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_SWEEP_LOGS` | the sweep reads no logs | `on`, with `ARGUS_M2_SWEEP=on`: the sweep also reads each workload's logs and keeps their error lines, cleaned of secrets and IP addresses (see Logs below). On without the sweep stops the run, and so does any value but on or off |
+| `ARGUS_M2_SECOND_LOOK` | each problem the sweep sees counts at once | `on`, with `ARGUS_M2_SWEEP=on`: when some component's every problem began only moments ago, M2 waits and sweeps again, and what is gone by then is past only (see Second look below). Can add up to 3.5 minutes. On without the sweep stops the run, and so does any value but on or off |
 | `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_BALANCED_SCORING` | today's verdict weights and score prompt | `on`: mirror-image verdict weights capped at 5, a quote from the output for every support or refute, the case for and against each hypothesis, a mixed hypothesis order and less weight for a repeat read of one place (see Scoring below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_EIG` | M2 runs its favourite's read first | `on`: in the versions whose `use_eig` is set (`A3`, `A4`, `ach_rca`, `A5-hop`), M2 runs the read that best tells its hypotheses apart (see Planning below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_DEVILS_ADVOCATE` | M2 stops as soon as its stop rule is met | `on`: before it stops for the first time, M2 runs the test of its strongest rival, once (see Devil's advocate below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_EXPLAIN_ALL` | M2 stops without asking what its cause leaves unexplained | `on`: before it stops for the first time, M2 runs one read aimed at a failing component the cause doesn't explain, if there is one (see Explain every symptom below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_TWO_CAUSES` | M2 answers with one cause | `on`: when the top guess and a guess about a component it doesn't explain were each borne out by their own reads, both are the answer, each with its fix (see Two causes below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. `use_eig` counts only with `ARGUS_M2_EIG=on`: without it, `A2` and `A3` run the same.
 
@@ -41,15 +44,16 @@ With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_
 | Line | What it holds |
 |---|---|
 | `start` | the time, `blocked` (how many commands M3 had blocked: 0 for a first diagnosis), the model, the prompt versions and the config (version of M2, namespace, flags) |
-| `sweep` | with the sweep on: the namespace, its reads (`command`, `ok`, `note`), its lines `now` and `past`, and `changes` (deployments changed since they were created) |
+| `sweep` | with the sweep on: the namespace, its reads (`command`, `ok`, `note`), its lines `now` and `past`, and `changes` (deployments changed since they were created). With `ARGUS_M2_SECOND_LOOK=on` also `second_look`: `after_s` (how long after the first sweep the second ran; 0 when none was needed), `checked` (the problems it looked at again) and `passed` (the past lines they became) |
 | `hypothesis` | one per guess: component, layer, fault, test, expected output, source |
 | `init`, `update`, `rehypothesize`, `revive` | the beliefs after the step and the `leader`, the guess M2 believes most (`H0`: none of them). After the first step also `leader_before` and `switched` |
 | `update` | one per read: the read (`evidence`, `command`, `ok`), the guess it tested (`hyp_id`, `tested_component`), `tests` (`leader` or `rival`), `leader_verdict` (what the read said about the leader) and every guess's grade |
 | `plan` | with `ARGUS_M2_EIG=on`, just before the read it chose: why that read (see Planning below) |
 | `revive` | with `ARGUS_M2_DEVILS_ADVOCATE=on`, when the rival to check had been pruned: `revived`, the rival put back in play |
 | `devils_advocate` | with `ARGUS_M2_DEVILS_ADVOCATE=on`, just after the rival's read: the `leader`, the `rival`, the read (`evidence`), `leader_after` and `held` (whether M2 still stopped on the same leader) |
+| `coverage` | with `ARGUS_M2_EXPLAIN_ALL=on`, at the first stop: the `leader` and its component (`cause`), the failing components it `explained`, left `unexplained` and could not tell (`unlinked`), and when a read ran for one: the component (`gap`), the guess read (`checked`), the read (`evidence`), `leader_after` and `held`. Just after that read's update, or before the finish line when no read ran |
 | `llm_call` | one per model call in the loop: task, prompt version and hash, tokens, status |
-| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals`, and with devil's advocate `challenged_rival` and `challenge_held` |
+| `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals`, with devil's advocate `challenged_rival` and `challenge_held`, with explain-all `unexplained`, `gap_checked` and `gap_held`, and with two causes `second_cause` and `second_component` |
 
 A run that keeps a wrong first leader is anchored. Whether the first leader was wrong needs SREGym's answer, so the scoring script decides that, not M2. The fix, report and answer calls after the loop are not in the trajectory; the agent's run log counts every M2 model call.
 
@@ -114,6 +118,18 @@ The sweep also builds the write that undoes what it saw (`loop/repairs.py`), fro
 
 A node that is not ready, a node affinity no node meets, pods too big for any node, and storage get no command: each needs a person's choice. A taint or label goes into a command only when it is made of the characters Kubernetes allows in one, so it can't break the command's quotes. M3 reads a `kubectl patch deployment` with its LLM formulation step; whether it classes a tolerations or nodeSelector patch as a pod-template change (checked like a rolling restart) is not yet checked against M3 itself. The repairs are in the trajectory's `sweep` event.
 
+### Second look
+
+With `ARGUS_M2_SECOND_LOOK=on` as well, M2 checks that a problem which just began is still there a little later (`loop/second_look.py`). Some trouble passes on its own: SREGym's noise (on with its `--noise` option) kills a random pod, slows one by about half a second or drops half its packets, each for 2 minutes, every 5 minutes; in production a deploy or a network blip does the same. The sweep already reports a replaced pod, old restarts and old warnings as past. What one look can't tell apart is a problem that began a minute ago and is still going: a burst of noise looks just like a fault injected a minute ago. Time does: noise is over within 2 minutes, a fault stays. It is the same idea as an alert rule that must hold for some minutes before it fires.
+
+- **New:** a problem whose evidence began less than 150 s ago. Two kinds say when they began: a workload's errors logged now (from the first of them) and pods up but not ready (from their `Ready` condition's change).
+- **When M2 looks again:** only when every problem now on some component is new. Then the sweep alone can't say whether that component is a suspect. A component with any older problem is a suspect either way.
+- **How long it waits:** until the newest problem would be over if it passes, plus a minute, counted from the first sweep: `150 - its age + 60` seconds, at most 210. Then the whole sweep runs again.
+- **Lasts or passed:** a component's new problems last when the second sweep still sees a problem now on it: pods not ready or worse, or an error in its logs logged in the last 60 s. Otherwise they become past lines (`geo: past only, gone at a second look 2m later: error in its logs: ...`); the warnings that counted only because of them pass too, and the component's repair is dropped. A component the second sweep couldn't read keeps its problems.
+- **Not judged:** problems that were not new, and what the second sweep sees for the first time (it would need a second look of its own).
+- **Cost:** a fault injected just before M2 starts is new too, so a run with the switch on can wait up to 3.5 minutes before the first guess.
+- **Limits:** a fault that logs an error less often than once a minute reads as passed; noise that hits the same component again during the second sweep reads as lasting; an error that also showed in an earlier burst within the 10-minute log window counts from that burst, so it isn't new. M2 never reads Chaos Mesh's own objects, which name the noise: that would read the benchmark's machinery, not the cluster.
+
 ## Answer
 
 With `ARGUS_M2_JUDGE_ANSWER=on`, M2 words its top hypothesis the way SREGym's judge checks a diagnosis. The judge answers nine yes/no questions (`rca_checklists.yaml`) on three things, and a run passes at 0.70: where the fault started, what the mechanism is with its concrete values, and whether the answer blames only that component. The SREGym agent sends the judge the top hypothesis's `root_cause` and its first five evidence lines, so (`loop/answer.py`):
@@ -167,3 +183,40 @@ So the first time M2 would stop, it first runs one more read: the test of the gu
 - If the rival's read shook the leader, M2 carries on as usual: more reads, new guesses, or a low-confidence answer when there's nothing left to test. If the rival now leads by enough to stop, M2 stops on the rival.
 
 It checks once per diagnosis, so it costs at most one read, and none when the read budget is spent or every rival's test has run. Every version of M2 gets it, so it is not a preset flag; `greedy` has no rivals, so it changes nothing there. The trajectory's `devils_advocate` line and the finish line's `challenged_rival` and `challenge_held` let the scoring script count how often the check overturned a stop and whether it was right to.
+
+## Explain every symptom
+
+With `ARGUS_M2_EXPLAIN_ALL=on`, M2 checks that its cause accounts for everything failing before it stops (`loop/coverage.py`). The stop rule says the reads fit the leader; it doesn't say the leader explains every component that is failing now. M2 can blame geo's crash while `user` has no endpoints, which a crash in geo can't cause. Then either the cause is wrong (geo only suffers from what is wrong in user) or there is a second fault. Both deserve a read before M2 stops.
+
+A failing component is explained by the cause when they are linked:
+
+- it is the cause;
+- it calls the cause, directly or through others (M1's call graph, and the errors that name a crashing service);
+- its own problem lines name the cause (`dial tcp mongodb-geo:27017: connection refused` names `mongodb-geo`);
+- the cause's own lines name it (a node that "runs ... (geo, rate)", a policy that "selects ... (geo)").
+
+With no such link it is unexplained, unless all it has is errors in its logs that name no component: a caller logs an error for whatever fails below it, so it can't say what would explain it. Those are counted apart, as `unlinked`, and never hold up a stop. Names match whole words, so `geo` is not found in `mongodb-geo`. A node or policy line names at most four workloads and counts the rest; those aren't linked by name.
+
+The first time M2 would stop with something unexplained, it first runs one read aimed at it: the component M2 suspects most comes first, and its best guess whose test hasn't run is used, pruned ones too (put back in play, a `revive` line). When it has none, one guess is drafted for that component alone and joins the belief like a rehypothesized guess. Every guess in play is graded on that read. Then:
+
+- If M2 would still stop on the same leader, it stops, and the leader has `held`: the unexplained component's own read cleared it.
+- If the read bore that component out, M2 carries on as usual: more reads, new guesses, or a low-confidence answer. With `ARGUS_M2_TWO_CAUSES=on`, a component borne out this way can be a second cause (see Two causes below).
+
+It checks once per diagnosis, so it costs at most one read, and none when nothing is unexplained, the read budget is spent or no guess can be read. With devil's advocate on too, the rival is read first. Every version of M2 gets it: not a preset flag.
+
+## Two causes
+
+With `ARGUS_M2_TWO_CAUSES=on`, M2 can answer with two independent causes (`loop/two_causes.py`). Its beliefs add up to one: they assume one root cause. With two faults present, the belief can't hold both. Either it splits and neither reaches the stop rule, so M2 reads on and answers with low confidence, or the first cause keeps nearly all of it and a guess about the second, drafted later (by the explain-all read, say), stays small however well its reads bear it out. So the belief share can't say whether a second cause is real. Each guess's own evidence can: the product of the multipliers the reads gave it, which normalising never changes.
+
+SREGym's judge asks whether the diagnosis names every component the ground truth names, and also whether it blames any other, so a second cause is named only when the reads show it. At every DECIDE, the top guess and another guess are both the answer when:
+
+- **borne out:** each one's own read supported it (weak or strong), no read strongly refuted it, and all its reads together back it at least as much as one strong-support does (4, or 5 with balanced scoring; a damped read counts for less);
+- **independent:** each one's component is one the other doesn't explain (see Explain every symptom): neither calls the other, and neither's problem lines name the other.
+
+The second cause is the guess M2 believes most after the top one that meets both. The loop then stops with `two causes`, which counts as confirmed:
+
+- the top hypothesis's `root_cause` names both (`geo [resources] ...; and, independently, user [k8s-network] ...`), and a line after the report gives the second one;
+- with `ARGUS_M2_JUDGE_ANSWER=on`, the answer states both (`... Second, independent fault: ...`), and the evidence starts with two of the cluster's lines about each, so the five lines the judge reads cover both;
+- each cause gets its own fix; a second fix that repeats the first is sent once.
+
+Anything less stays one cause, as before. The finish line records `second_cause` and `second_component`. Every version of M2 gets the switch: not a preset flag.
