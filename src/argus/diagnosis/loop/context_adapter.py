@@ -281,7 +281,10 @@ def _ranked(candidates: dict[str, Candidate], path: list[str]) -> list[Candidate
 
 def _symptoms(context: SemanticContext) -> list[str]:
     """What the LLM and the report see: M1's symptoms, then its anomaly lines, without repeats."""
-    lines = context.anomalies or [
-        f"{signal.service}: {signal.name} ({signal.evidence})" for signal in context.kept_signals
-    ]
+    lines = context.anomalies or signal_lines(context)
     return list(dict.fromkeys([*context.symptoms, *lines]))
+
+
+def signal_lines(context: SemanticContext) -> list[str]:
+    """M1's kept signals as lines, for when M1 sent no anomaly lines: "cart: log_error (...)"."""
+    return [f"{signal.service}: {signal.name} ({signal.evidence})" for signal in context.kept_signals]

@@ -8,7 +8,7 @@ from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
 
-from argus.diagnosis.core.readonly import is_read_only
+from argus.diagnosis.core.readonly import blocked_reason
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -40,9 +40,11 @@ class LLMUnavailable(Exception):
 
 
 def guarded_run(reads: ReadExecutor, command: str) -> ReadResult:
-    """The only way M2 runs a read: anything not read-only never reaches the executor."""
-    if not is_read_only(command):
-        return ReadResult(output="blocked: not read-only", ok=False)
+    """The only way M2 runs a read: anything not read-only, or that could show Secret values, never
+    reaches the executor. The output says which, so a run log shows why a read was refused."""
+    reason = blocked_reason(command)
+    if reason is not None:
+        return ReadResult(output=f"blocked: {reason}", ok=False)
     try:
         return reads.run(command)
     except Exception as e:  # a broken tool gives neutral evidence, never a crash

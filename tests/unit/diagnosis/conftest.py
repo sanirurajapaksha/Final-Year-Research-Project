@@ -15,6 +15,25 @@ def no_real_llm(monkeypatch):
     monkeypatch.delenv("ARGUS_M2_USE_LLM", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def version_built_in_the_test(monkeypatch):
+    """M2's unit tests run the version of M2 they build, never one picked in the developer's shell."""
+    monkeypatch.delenv("ARGUS_M2_PRESET", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_trajectory_from_the_shell(monkeypatch):
+    """M2's unit tests write a trajectory only where a test asks for one, never into the repo's logs/."""
+    monkeypatch.delenv("ARGUS_M2_TRAJECTORY", raising=False)
+    monkeypatch.delenv("AGENT_LOGS_DIR", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_sweep_from_the_shell(monkeypatch):
+    """M2's unit tests sweep a namespace only where a test asks for it."""
+    monkeypatch.delenv("ARGUS_M2_SWEEP", raising=False)
+
+
 @pytest.fixture
 def m2_context():
     """Load an M2 context fixture by name: m2_context("cart_addr") -> (SemanticContext, truth dict)."""
