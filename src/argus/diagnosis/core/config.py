@@ -24,6 +24,7 @@ SWEEP_SWITCH = "ARGUS_M2_SWEEP"  # on: diagnose() first reads the namespace and 
 SWEEP_LOGS_SWITCH = "ARGUS_M2_SWEEP_LOGS"  # on: the sweep also reads the errors in each workload's logs
 JUDGE_ANSWER_SWITCH = "ARGUS_M2_JUDGE_ANSWER"  # on: the top hypothesis is stated as an RCA judge checks it
 BALANCED_SCORING_SWITCH = "ARGUS_M2_BALANCED_SCORING"  # on: mirror-image weights, quoted LLM verdicts
+EIG_SWITCH = "ARGUS_M2_EIG"  # on: PLAN runs the most telling read, in the versions whose use_eig is set
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -31,13 +32,13 @@ OFF = ("", "0", "false", "no", "off")
 FULL_METHOD: dict = {
     "k": 3,  # hypotheses per round
     "use_h0": True,
-    "use_eig": True,  # not read by the loop yet: PLAN always tests the likeliest untested hypothesis
+    "use_eig": True,  # PLAN picks the read by information gain (loop/planner.py), with ARGUS_M2_EIG on
     "backtracking": True,
     "graph_priors": "almanac",
 }
 
-# Each preset only lists what differs from the full method. Until the loop reads use_eig, A2 and A3
-# run the same.
+# Each preset only lists what differs from the full method. use_eig counts only with ARGUS_M2_EIG on:
+# without it every version tests the likeliest untested hypothesis first, so A2 and A3 run the same.
 PRESETS: dict[str, dict] = {
     "greedy": {"k": 1, "use_h0": False, "use_eig": False, "backtracking": False, "graph_priors": "off"},
     "A2": {"use_eig": False, "backtracking": False, "graph_priors": "off"},
@@ -106,6 +107,10 @@ class DiagnosisConfig:
     # place counts less (1/sqrt(n)). None reads ARGUS_M2_BALANCED_SCORING (off unless set). It changes how
     # every version of M2 weighs evidence, so the versions stay comparable: not a preset flag.
     balanced_scoring: bool | None = None
+    # PLAN by information gain (loop/planner.py) in the versions whose use_eig is set: run the read that
+    # best tells the hypotheses apart instead of the favourite's. None reads ARGUS_M2_EIG (off unless set),
+    # so today's runs and the demo keep the old order; use_eig, a preset flag, says which versions use it.
+    plan_by_eig: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -129,6 +134,8 @@ class DiagnosisConfig:
             object.__setattr__(self, "judge_answer", _switch_on(JUDGE_ANSWER_SWITCH))
         if self.balanced_scoring is None:
             object.__setattr__(self, "balanced_scoring", _switch_on(BALANCED_SCORING_SWITCH))
+        if self.plan_by_eig is None:
+            object.__setattr__(self, "plan_by_eig", _switch_on(EIG_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")

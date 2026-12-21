@@ -77,7 +77,7 @@ def test_every_tag_is_a_plain_word():
 
 
 def test_every_llm_step_has_a_template():
-    assert set(PROMPTS) == {"score", "score_quoted", "draft", "fix", "report", "answer"}
+    assert set(PROMPTS) == {"score", "score_quoted", "plan", "draft", "fix", "report", "answer"}
 
 
 def test_the_answer_prompt_keeps_the_clusters_text_in_tags_and_lists_the_names_to_avoid():

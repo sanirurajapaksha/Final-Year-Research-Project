@@ -121,6 +121,7 @@ def to_events(
                 "sweep_logs": cfg.sweep_logs,
                 "judge_answer": cfg.judge_answer,
                 "balanced_scoring": cfg.balanced_scoring,
+                "plan_by_eig": cfg.plan_by_eig,  # with use_eig: PLAN by information gain
             },
         }
     ]
@@ -128,7 +129,10 @@ def to_events(
         events.append({"run": run, "event": "sweep", **sweep})
     events += [{"run": run, "event": "hypothesis", **h.model_dump()} for h in result.hypotheses.values()]
     evidence = {e.id: e for e in result.evidence}
+    plans = {p["evidence"]: p for p in result.plans}  # ARGUS_M2_EIG: why each read was chosen
     for step, before, leader in _leaders(result.belief.history):
+        if step.get("evidence") in plans:  # the choice goes just before the read it chose
+            events.append({"run": run, "event": "plan", **plans[step["evidence"]]})
         line = {"run": run, "event": step["event"], "belief": _rounded(step["belief"]), "leader": leader}
         if step["event"] != "init":  # every later step: did it change who leads?
             line.update(leader_before=before, switched=leader != before)

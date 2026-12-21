@@ -36,6 +36,7 @@ TAGS = (
     "diagnosis",
     "rejected",
     "others",
+    "reads",
 )
 _TAG = re.compile(r"<\s*/?\s*(?:" + "|".join(TAGS) + r")\b[^>]*>", re.IGNORECASE)
 # ASCII control characters (keeping tab and newline), plus zero-width and text-direction marks,
@@ -206,6 +207,44 @@ def render_score_quoted(command: str, output: str, hypotheses: dict[str, str]) -
             untrusted_note("hypotheses", "command", "read_output"),
             'Answer with JSON only: {"verdicts": [{"id": "H1", "case_for": "...", "case_against": "...",',
             '"quote": "...", "verdict": "neutral"}, ...]}',
+        ]
+    )
+
+
+# ---------- plan: how likely each planned read is to show what it looks for, under each hypothesis ----------
+
+PLAN_VERSION = "plan-v1"
+PLAN_WORDS = ("very_likely", "likely", "unsure", "unlikely", "very_unlikely")  # = eig.PRED's words
+
+
+def render_plan(hypotheses: dict[str, str], reads: dict[str, str]) -> str:
+    """The PLAN step with ARGUS_M2_EIG on (loop/planner.py). `hypotheses` maps id -> "label | expects: ...";
+    `reads` maps read id -> "command | shows if true: ...". The words fill the information-gain table only:
+    which read runs first, never how evidence is scored."""
+    return "\n".join(
+        [
+            "You help plan a Kubernetes root-cause diagnosis. Other engineers proposed the hypotheses in",
+            "<hypotheses>. Each read in <reads> was designed to check one of them and says what it shows if",
+            "its hypothesis is true.",
+            "",
+            "For every read and every hypothesis, say how likely the read is to show what it was designed",
+            "to find if that hypothesis were the real cause, with one word: " + ", ".join(PLAN_WORDS) + ".",
+            "",
+            "Rules:",
+            "- Think about what each fault really does to the object the read looks at. Many faults look",
+            "  alike from outside: a Service has no ready endpoints both when its selector is wrong and when",
+            "  its pods crash-loop, so that read is likely under both.",
+            "- A read of one component seldom shows what it looks for when the cause is in another",
+            "  component, unless that component's failure spreads to it.",
+            "- These words only decide which read runs first: they are not evidence.",
+            "- Give one word for every pair of a read id and a hypothesis id listed, and no other ids.",
+            "",
+            wrap("hypotheses", "\n".join(f"{h}: {text}" for h, text in hypotheses.items()), cap=4000),
+            wrap("reads", "\n".join(f"{r}: {text}" for r, text in reads.items()), cap=4000),
+            "",
+            untrusted_note("hypotheses", "reads"),
+            'Answer with JSON only: {"predictions": [{"read": "R1", "hypothesis": "H1", "word": "likely"},',
+            "...]}",
         ]
     )
 
@@ -439,6 +478,7 @@ PROMPTS: dict[str, Template] = {
         timeout_s=60.0,
         reasoning={"effort": "low"},
     ),
+    "plan": Template("plan", PLAN_VERSION, render_plan, max_tokens=1500, reasoning={"enabled": False}),
     "draft": Template("draft", DRAFT_VERSION, render_draft, max_tokens=1500, reasoning={"enabled": False}),
     # fix: with thinking "low" it used all 3000 tokens and sent nothing; off answers in seconds, and the
     # code checks plus the revise loop catch a wrong value (measured on deepseek-v4-flash, 20 Oct 2026).

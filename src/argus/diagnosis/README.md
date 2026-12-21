@@ -29,8 +29,9 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_SWEEP_LOGS` | the sweep reads no logs | `on`, with `ARGUS_M2_SWEEP=on`: the sweep also reads each workload's logs and keeps their error lines, cleaned of secrets and IP addresses (see Logs below). On without the sweep stops the run, and so does any value but on or off |
 | `ARGUS_M2_JUDGE_ANSWER` | the top hypothesis is a short label, then M2's report | `on`: the top hypothesis says where the fault started, what is wrong (with the exact values) and its effect, the way SREGym's judge checks an answer (see Answer below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_BALANCED_SCORING` | today's verdict weights and score prompt | `on`: mirror-image verdict weights capped at 5, a quote from the output for every support or refute, the case for and against each hypothesis, a mixed hypothesis order and less weight for a repeat read of one place (see Scoring below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_EIG` | M2 runs its favourite's read first | `on`: in the versions whose `use_eig` is set (`A3`, `A4`, `ach_rca`, `A5-hop`), M2 runs the read that best tells its hypotheses apart (see Planning below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
-`ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. Until the loop reads `use_eig`, `A2` and `A3` run the same.
+`ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. `use_eig` counts only with `ARGUS_M2_EIG=on`: without it, `A2` and `A3` run the same.
 
 ## Trajectory
 
@@ -43,6 +44,7 @@ With `ARGUS_M2_TRAJECTORY=on`, every `diagnose()` call appends its steps to `m2_
 | `hypothesis` | one per guess: component, layer, fault, test, expected output, source |
 | `init`, `update`, `rehypothesize` | the beliefs after the step and the `leader`, the guess M2 believes most (`H0`: none of them). After the first step also `leader_before` and `switched` |
 | `update` | one per read: the read (`evidence`, `command`, `ok`), the guess it tested (`hyp_id`, `tested_component`), `tests` (`leader` or `rival`), `leader_verdict` (what the read said about the leader) and every guess's grade |
+| `plan` | with `ARGUS_M2_EIG=on`, just before the read it chose: why that read (see Planning below) |
 | `llm_call` | one per model call in the loop: task, prompt version and hash, tokens, status |
 | `finish` | the answer (`top`, `top_component`, `p`, `stop_reason`), the cost, and the anchoring facts: `first_leader`, `first_tested`, `kept_first_leader`, `leader_changes`, `reads_on_leader`, `reads_on_rivals` |
 
@@ -140,3 +142,14 @@ With `ARGUS_M2_BALANCED_SCORING=on`, every version of M2 weighs a read's evidenc
 - **Repeat reads count less.** Reads of one place see the same thing. A place is the component, the kubectl verb and the kind: `describe pods -l app=geo` and `describe pod geo-7c9` are one place, and all of a component's logs are one. The n-th good read of a place has its weights raised to the power 1/sqrt(n): a second strong-support counts ×3.1 instead of ×5. The trajectory shows `damp` on those reads.
 
 Without an LLM the rule scorer's verdicts get the same weights and damping; quotes are an LLM rule only. The weights are a design choice taken from a bedside likelihood-ratio scale used in medicine, not fitted to our data, so dev runs should compare the switch on and off.
+
+## Planning
+
+With `ARGUS_M2_EIG=on`, the versions whose `use_eig` is set choose each read by expected information gain (`loop/planner.py`, `core/eig.py`). Without it, PLAN runs the test of the hypothesis M2 believes most. That looks for confirmation: a Service with no ready endpoints comes out the same whether its selector is wrong or its pods crash-loop, so when the selector guess leads, its read can't tell the guesses apart, yet it runs first. With EIG, M2 runs the read whose outcome would shift its beliefs most, here the deployment's env or the pods' state.
+
+The gain needs, for each planned read and each hypothesis, how likely the read is to show what it looks for if that hypothesis were the cause:
+
+- With the model on, one call per round gives a word for every pair (prompt `plan-v1`: very_likely 0.9, likely 0.7, unsure 0.5, unlikely 0.3, very_unlikely 0.1). The predictions are kept, so the next read in the same round needs no call. The words only order the reads; they never score evidence.
+- Without the model, or for a pair the model leaves out, a table gives them: 0.9 for a read's own hypothesis (or one with the same command), 0.2 when the hypothesis is about another component, and for another fault of the same component a value from how that fault shows in Kubernetes (`SHOWS`: a crash loop empties a Service's endpoints, 0.7, but leaves the env alone, 0.1). The cause being none of them (H0) gets 0.3. These are rough values, not fitted.
+
+Ties keep the old order, so the favourite still goes first when its own read tells the guesses apart best, and a round with one untested hypothesis needs no plan. Each choice is a `plan` line in the trajectory, just before the read it chose: the read chosen, the favourite, the gain of every candidate in bits, and whether the predictions came from the model, the rules or both. Since the version flag still decides, `A2` (no EIG) and `A3` (EIG) now differ when the switch is on.

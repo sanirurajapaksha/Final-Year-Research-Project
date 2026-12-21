@@ -83,6 +83,7 @@ def test_a_rules_only_run_logs_no_model_and_counts_sources(tmp_path):
     assert start["model"] is None and set(start["prompt_versions"]) == {
         "score",
         "score_quoted",
+        "plan",
         "draft",
         "fix",
         "report",

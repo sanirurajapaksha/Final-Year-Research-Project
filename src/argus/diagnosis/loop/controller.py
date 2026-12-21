@@ -5,7 +5,7 @@ DRAFT -> PRIOR -> (PLAN -> EXECUTE -> SCORE -> UPDATE -> DECIDE)* -> REHYPOTHESI
 
 import math
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from pydantic import BaseModel, model_validator
 
@@ -15,6 +15,7 @@ from argus.diagnosis.core.models import DiagContext, DiagnosisReport, Evidence, 
 from argus.diagnosis.loop.balance import quoted, read_place, shuffled
 from argus.diagnosis.loop.generator import RuleGenerator
 from argus.diagnosis.loop.llm_generator import LLMGenerator
+from argus.diagnosis.loop.planner import Planner
 from argus.diagnosis.ports.base import LLMClient, LLMUnavailable, ReadExecutor, guarded_run
 from argus.diagnosis.ports.fakes import NoLLM, NullReadExecutor
 from argus.diagnosis.prompts import READ_OUTPUT_CAP, clean
@@ -96,6 +97,7 @@ class LoopResult:
     hypotheses: dict[str, HypothesisSpec]
     evidence: list[Evidence]
     report: DiagnosisReport
+    plans: list[dict] = field(default_factory=list)  # each PLAN choice by information gain (ARGUS_M2_EIG)
 
 
 class Controller:
@@ -127,6 +129,8 @@ class Controller:
         bs = BeliefState(params=params)
         hyps: dict[str, HypothesisSpec] = {}
         evidence: list[Evidence] = []
+        planner = Planner(self.llm) if cfg.plan_by_eig and cfg.use_eig else None  # None: favourite first
+        plans: list[dict] = []
         tested: set[str] = set()
         rehyps = 0
         rounds = 1  # the first draft is round 1
@@ -134,7 +138,7 @@ class Controller:
 
         def finish(reason: str, low: bool = False) -> LoopResult:
             report = DiagnosisReport(stop_reason=reason, low_confidence=low, usage=dict(self.llm.usage))
-            return LoopResult(bs, hyps, evidence, report)
+            return LoopResult(bs, hyps, evidence, report, plans)
 
         # DRAFT + PRIOR
         first = self._draft(ctx, hyps)
@@ -148,7 +152,11 @@ class Controller:
             if untested:
                 if len(evidence) >= cfg.max_reads or time.monotonic() > deadline:
                     return finish("budget", low=True)
-                hyp = hyps[untested[0]]
+                pick = untested[0]  # the favourite, unless information gain picks a more telling read
+                if planner is not None and len(untested) > 1:
+                    pick, record = planner.choose(untested, bs, hyps)
+                    plans.append({"evidence": f"E{len(evidence) + 1}", **record})
+                hyp = hyps[pick]
                 tested.add(hyp.id)
                 evidence.append(self._execute(hyp, f"E{len(evidence) + 1}"))  # EXECUTE
                 if time.monotonic() > deadline:  # the read itself ate the budget: skip the LLM call
