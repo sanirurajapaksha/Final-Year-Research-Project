@@ -20,7 +20,8 @@ GraphPriors = Literal["off", "almanac", "hop"]
 PRESET_SWITCH = "ARGUS_M2_PRESET"  # the environment variable that picks the version of M2
 DEFAULT_PRESET = "ach_rca"
 TRAJECTORY_SWITCH = "ARGUS_M2_TRAJECTORY"  # on: diagnose() logs every step of the loop to a file
-SWEEP_SWITCH = "ARGUS_M2_SWEEP"  # on: diagnose() first reads the app's namespace itself (loop/sweep.py)
+SWEEP_SWITCH = "ARGUS_M2_SWEEP"  # on: diagnose() first reads the namespace and the nodes under it itself
+JUDGE_ANSWER_SWITCH = "ARGUS_M2_JUDGE_ANSWER"  # on: the top hypothesis is stated as an RCA judge checks it
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -87,6 +88,11 @@ class DiagnosisConfig:
     # what is wrong to M1's context, so M2 has facts even when M1 sends none. None reads ARGUS_M2_SWEEP
     # (off unless set). Every version of M2 gets the same sweep, so it is not a preset flag.
     sweep: bool | None = None
+    # State the top hypothesis the way an RCA judge checks it (loop/answer.py): the kind, name and
+    # namespace of the origin, what is wrong with its exact values, and its effect without naming other
+    # components. It replaces the report. None reads ARGUS_M2_JUDGE_ANSWER (off unless set). It changes
+    # how the answer is written, not which answer, so every version of M2 gets it: not a preset flag.
+    judge_answer: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -102,6 +108,8 @@ class DiagnosisConfig:
             object.__setattr__(self, "trajectory", _switch_on(TRAJECTORY_SWITCH))
         if self.sweep is None:
             object.__setattr__(self, "sweep", _switch_on(SWEEP_SWITCH))
+        if self.judge_answer is None:
+            object.__setattr__(self, "judge_answer", _switch_on(JUDGE_ANSWER_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")
