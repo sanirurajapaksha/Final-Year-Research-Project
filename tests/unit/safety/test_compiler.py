@@ -15,6 +15,7 @@ def workload(**changes):
         "replicas_after": 3,
         "min_replicas": 2,
         "min_from": "test",
+        "autoscaler_min": 0,
         "ready_before": 3,
         "ready_deleted": 0,
         "template_changed": False,
@@ -135,6 +136,29 @@ def test_i1_an_unknown_minimum_blocks_a_scale_down():
 def test_i1_an_unknown_minimum_still_approves_a_scale_up():
     result = solve(request(workloads=[workload(min_replicas=None, replicas_after=4)]))
     assert result["z3_result"] == "unsat"
+
+
+def test_i1_scale_below_the_autoscaler_minimum_is_sat():
+    # Above the minimum (2), but below the autoscaler's (3).
+    item = workload(replicas_before=4, replicas_after=2, autoscaler_min=3)
+    result = solve(request(workloads=[item]))
+    assert result["z3_result"] == "sat"
+    assert result["violated_invariants"] == ["I1 " + GEO]
+
+
+def test_i1_scale_to_the_autoscaler_minimum_or_up_towards_it_is_unsat():
+    enough = workload(replicas_before=4, replicas_after=3, autoscaler_min=3)
+    assert solve(request(workloads=[enough]))["z3_result"] == "unsat"
+    closer = workload(replicas_before=1, replicas_after=2, autoscaler_min=3)
+    result = solve(request(workloads=[closer]))
+    assert result["z3_result"] == "unsat"
+    assert "I1 " + GEO in result["pre_state_violations"]
+
+
+def test_i1_an_unknown_autoscaler_minimum_blocks_a_scale_down():
+    result = solve(request(workloads=[workload(replicas_after=2, autoscaler_min=None)]))
+    assert result["z3_result"] == "sat"
+    assert GEO + ": autoscaler_min" in result["missing_facts"]
 
 
 def test_i1_an_unreadable_new_replica_count_is_sat():

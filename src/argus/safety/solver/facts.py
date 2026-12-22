@@ -226,6 +226,7 @@ def workload_facts(key, by_key, effect, deleted):
         "replicas_after": after,
         "min_replicas": minimum,
         "min_from": minimum_from,
+        "autoscaler_min": autoscaler_minimum(key, by_key),
         "ready_before": ready,
         "ready_deleted": ready_deleted,
         "template_changed": template_changed(effect),
@@ -323,6 +324,27 @@ def min_replicas(obj, before, by_key):
     if whole_number(value) is None:
         return None, matching[0] + " sets no minAvailable M3 can read"
     return value, text
+
+
+def autoscaler_minimum(key, by_key):
+    """The minReplicas of the HorizontalPodAutoscaler that targets the workload (agreed 21/12): 0 if
+    there is none, None if M3 can't read it, the largest if there are several. Kubernetes' default is 1.
+
+    Only I1 uses it. It is a number of replicas, so a rollout may have fewer ready pods for a while.
+    """
+    kind, namespace, name = split_key(key)
+    minimum = 0
+    for obj in by_key.values():
+        if obj["kind"] != "HorizontalPodAutoscaler" or obj["metadata"]["namespace"] != namespace:
+            continue
+        target = obj["spec"]["scaleTargetRef"]
+        if target["kind"] != kind or target["name"] != name:
+            continue
+        value = whole_number(obj["spec"].get("minReplicas", 1))
+        if value is None:
+            return None
+        minimum = max(minimum, value)
+    return minimum
 
 
 def selects(selector, labels):

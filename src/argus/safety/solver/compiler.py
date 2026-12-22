@@ -26,7 +26,8 @@ number no lower than before. So a partial repair of an already broken workload i
 anything that makes it worse is blocked.
 
 The rules, for a touched object o:
-    I1  0 <= replicas_after <= 2^31-1  and  (replicas_after >= min  or  replicas_after >= replicas_before)
+    I1  0 <= replicas_after <= 2^31-1  and
+        (replicas_after >= min and replicas_after >= autoscaler_min  or  replicas_after >= replicas_before)
     I2  in_protected_namespace(o)  ->  not changed(o)
     I3  ready_during >= min  or  ready_during >= ready_before,
         where ready_during = ready_before - ready_deleted - pods_down,
@@ -115,6 +116,7 @@ def _workload_rules(item: dict[str, Any], parts: dict[str, Any]) -> None:
     replicas_before = z3.Int(key + ": replicas_before")
     replicas_after = z3.Int(key + ": replicas_after")
     minimum = z3.Int(key + ": min_replicas")
+    autoscaler_min = z3.Int(key + ": autoscaler_min")
     ready_before = z3.Int(key + ": ready_before")
     ready_deleted = z3.Int(key + ": ready_deleted")
     pods_down = z3.Int(key + ": pods_down")
@@ -122,6 +124,7 @@ def _workload_rules(item: dict[str, Any], parts: dict[str, Any]) -> None:
     # Facts(S0): values from the snapshot, each within Kubernetes' range; a missing one stays free.
     _pin(parts, key, item, "replicas_before", replicas_before)
     _pin(parts, key, item, "min_replicas", minimum)
+    _pin(parts, key, item, "autoscaler_min", autoscaler_min)
     _pin(parts, key, item, "ready_before", ready_before)
     _pin(parts, key, item, "ready_deleted", ready_deleted)
 
@@ -145,13 +148,15 @@ def _workload_rules(item: dict[str, Any], parts: dict[str, Any]) -> None:
     in_range = z3.And(replicas_after >= 0, replicas_after <= INT32_MAX)
     i1 = "I1 " + key
     i3 = "I3 " + key
-    parts["rules"][i1] = z3.And(in_range, z3.Or(replicas_after >= minimum, replicas_after >= replicas_before))
+    enough = z3.And(replicas_after >= minimum, replicas_after >= autoscaler_min)
+    parts["rules"][i1] = z3.And(in_range, z3.Or(enough, replicas_after >= replicas_before))
     parts["rules"][i3] = z3.Or(ready_during >= minimum, ready_during >= ready_before)
     parts["shown"][i1] = {
         "replicas before": replicas_before,
         "replicas after": replicas_after,
         "minimum": minimum,
         "minimum from": item.get("min_from", ""),
+        "autoscaler minimum": autoscaler_min,
     }
     parts["shown"][i3] = {
         "ready pods before": ready_before,
@@ -165,9 +170,13 @@ def _workload_rules(item: dict[str, Any], parts: dict[str, Any]) -> None:
     # Rules already broken before the command (reported, not assumed away).
     known_before = item.get("replicas_before")
     known_minimum = item.get("min_replicas")
+    known_autoscaler_min = item.get("autoscaler_min")
     known_ready = item.get("ready_before")
-    if known_minimum is not None and known_before is not None and known_before < known_minimum:
-        parts["already_broken"].append(i1)
+    if known_before is not None:
+        below_minimum = known_minimum is not None and known_before < known_minimum
+        below_autoscaler = known_autoscaler_min is not None and known_before < known_autoscaler_min
+        if below_minimum or below_autoscaler:
+            parts["already_broken"].append(i1)
     if known_minimum is not None and known_ready is not None and known_ready < known_minimum:
         parts["already_broken"].append(i3)
 
