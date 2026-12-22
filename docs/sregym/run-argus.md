@@ -51,7 +51,7 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 | `ARGUS_M1` | on | M1 builds the context from the telemetry | an empty context |
 | `ARGUS_M2_USE_LLM` | unset | M2 may ask the model (Doc D-11) | M2's rules only |
 | `ARGUS_M3` | on | M3 checks each write against the live cluster | every write approved without a check |
-| `ARGUS_M4` | off | M4's model router (not connected yet) | one model, from `--model` |
+| `ARGUS_M4` | off | the model from `--model` through M4's client: cost per call, run cap `ARGUS_M4_RUN_CAP` (credits). Needs `ARGUS_M2_USE_LLM` and a key | the model from `--model`, no cost record |
 | `ARGUS_APPLY_FIXES` | off | writes M3 approved run on the cluster | logged, not run |
 
 ## What happens in a run
