@@ -47,6 +47,13 @@ def pdb(name="geo-pdb", app="geo", min_available=None, expressions=False):
     return {"kind": "PodDisruptionBudget", "metadata": meta(name), "spec": spec}
 
 
+def autoscaler(min_replicas=2, target="geo", name="geo-hpa"):
+    spec = {"scaleTargetRef": {"kind": "Deployment", "name": target}, "maxReplicas": 5}
+    if min_replicas is not None:
+        spec["minReplicas"] = min_replicas
+    return {"kind": "HorizontalPodAutoscaler", "metadata": meta(name), "spec": spec}
+
+
 def by_key(*objects):
     result = {}
     for obj in objects:
@@ -169,6 +176,23 @@ def test_minimum_is_unknown_when_m3_cant_tell():
     assert facts.min_replicas(deployment(), 3, by_key(pdb()))[0] is None  # no minAvailable
 
 
+def test_autoscaler_minimum_of_the_workload_it_targets():
+    key = "Deployment hr/geo"
+    assert facts.autoscaler_minimum(key, {}) == 0
+    assert facts.autoscaler_minimum(key, by_key(autoscaler(3))) == 3
+    assert facts.autoscaler_minimum(key, by_key(autoscaler(None))) == 1  # Kubernetes' default
+    assert facts.autoscaler_minimum(key, by_key(autoscaler(3, target="rate"))) == 0
+    other_namespace = autoscaler(3)
+    other_namespace["metadata"]["namespace"] = "test"
+    assert facts.autoscaler_minimum(key, by_key(other_namespace)) == 0
+
+
+def test_autoscaler_minimum_with_two_autoscalers_or_an_unreadable_one():
+    key = "Deployment hr/geo"
+    assert facts.autoscaler_minimum(key, by_key(autoscaler(2), autoscaler(4, name="b"))) == 4
+    assert facts.autoscaler_minimum(key, by_key(autoscaler("2"))) is None
+
+
 def test_max_unavailable():
     assert facts.max_unavailable("Deployment", {}, 4) == 1  # the default 25% of 4
     # 25% of 1 rounds down to 0, but maxSurge 25% rounds up to 1: no pod goes down first.
@@ -238,6 +262,26 @@ def test_scale_geo_to_zero_is_sat():
     result = solve_effects(effects, GEO_APP)
     assert result["z3_result"] == "sat"
     assert result["violated_invariants"] == ["I1 Deployment hr/geo"]
+
+
+def test_scaling_below_the_autoscaler_minimum_is_sat():
+    objects = [deployment(replicas=3), replica_set(replicas=3), pod(), autoscaler(2)]
+    below = solve_effects([changed("Deployment hr/geo", "spec.replicas", 3, 1)], objects)
+    assert below["z3_result"] == "sat"
+    assert below["violated_invariants"] == ["I1 Deployment hr/geo"]
+    assert below["counterexample"]["I1 Deployment hr/geo"]["autoscaler minimum"] == 2
+    enough = solve_effects([changed("Deployment hr/geo", "spec.replicas", 3, 2)], objects)
+    assert enough["z3_result"] == "unsat"
+
+
+def test_a_rollout_may_go_below_the_autoscaler_minimum():
+    # 2 pods, one at a time: 1 stays ready. The autoscaler's minimum is a number of replicas (I1),
+    # not of ready pods during a rollout (I3).
+    strategy = {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1, "maxSurge": 0}}
+    objects = [deployment(replicas=2, strategy=strategy), replica_set(replicas=2), pod(), pod("geo-1-b")]
+    objects.append(autoscaler(2))
+    effects = [changed("Deployment hr/geo", "spec.template.metadata.annotations", {}, {"note": "a"})]
+    assert solve_effects(effects, objects)["z3_result"] == "unsat"
 
 
 def test_rollout_restart_of_one_replica_is_unsat():

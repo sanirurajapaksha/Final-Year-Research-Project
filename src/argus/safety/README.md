@@ -77,6 +77,7 @@ safety/
 - **I4** a ConfigMap, Secret, PVC or ServiceAccount that a running pod uses isn't deleted, nor the PersistentVolume behind such a PVC.
 - **I5** a Service that selects a ready pod still selects one afterwards; the same for running pods. Checked when the command deletes the Service, or changes its selector or its pods' labels.
 - Minimum: the one PodDisruptionBudget's `minAvailable`; with no PDB, 1 if the workload runs pods, else 0.
+- An autoscaler (HorizontalPodAutoscaler) on the workload raises I1's minimum to its `minReplicas`. I3 doesn't use it: a normal rollout may have fewer ready pods for a while.
 - A rule already broken before the command still passes if the command doesn't make it worse.
 - A BLOCK names every rule the command can break, each with its own counterexample.
 - Not covered: whether content is right (a ConfigMap's text, a Service pointed at another app or at a wrong port).

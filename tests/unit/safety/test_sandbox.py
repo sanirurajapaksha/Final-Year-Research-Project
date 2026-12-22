@@ -14,6 +14,7 @@ REQUEST = {
             "replicas_before": 3,
             "replicas_after": 1,
             "min_replicas": 2,
+            "autoscaler_min": 0,
             "ready_before": 3,
             "ready_deleted": 0,
             "template_changed": False,
