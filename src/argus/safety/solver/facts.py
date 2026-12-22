@@ -4,11 +4,13 @@
 
 Rules are added only for the objects the command touches (M3_flow.md §3.2):
     every touched object                          I2  nothing changes in a protected namespace
-    a deleted ConfigMap, Secret, PVC or           I4  nothing a running pod uses is deleted
-      ServiceAccount
-    a touched workload: an object with            I1  minimum replicas, and a valid replica count
-      spec.replicas that is changed or deleted,   I3  minimum ready pods while pods go down
-      or the owner of a deleted pod
+    a deleted ConfigMap, Secret, PVC,             I4  nothing a running pod uses is deleted
+      PersistentVolume or ServiceAccount
+    a touched workload: a Deployment, DaemonSet   I1  minimum replicas, and a valid replica count
+      or other object that runs pods, changed     I3  minimum ready pods while pods go down
+      or deleted; the owner of a deleted pod;
+      or a deleted pod that nothing owns
+    a Service whose pods the command changes      I5  the Service still selects a pod
 
 This is plain Python on JSON. Z3 sees only the numbers and true/false values it returns.
 A value M3 can't read is None: Z3 then picks the worst value for it (fail-safe).
@@ -31,6 +33,9 @@ FINISHED = ["Succeeded", "Failed"]
 DEFAULT_MAX_UNAVAILABLE = "25%"
 DEFAULT_MAX_SURGE = "25%"
 
+# Pod template fields that decide on which nodes a DaemonSet's pods run.
+PLACEMENT = ["nodeSelector", "affinity", "tolerations", "nodeName"]
+
 
 def request_for(effects, objects, timeout_ms):
     """The solver request for one command: its effects list, and the snapshot's objects (S0)."""
@@ -44,15 +49,22 @@ def request_for(effects, objects, timeout_ms):
         if effect["action"] == "deleted":
             deleted.append(effect["object"])
 
-    request = {"touched": [], "used": [], "workloads": [], "timeout_ms": timeout_ms}
+    request = {"touched": [], "used": [], "workloads": [], "services": [], "timeout_ms": timeout_ms}
     for effect in effects:
         key = effect["object"]
         request["touched"].append({"object": key, "protected": in_protected_namespace(key)})
     for key in deleted:
         if split_key(key)[0] in USED_BY_PODS:
             request["used"].append({"object": key, "used_by": users_of(key, by_key, deleted)})
+        if split_key(key)[0] == "PersistentVolume":
+            request["used"].append({"object": key, "used_by": users_of_volume(key, by_key, deleted)})
     for key in touched_workloads(effects, by_key):
         request["workloads"].append(workload_facts(key, by_key, by_effect.get(key), deleted))
+    for key in by_key:
+        if by_key[key]["kind"] == "Service":
+            item = service_facts(key, by_key, by_effect)
+            if item is not None:
+                request["services"].append(item)
     return request
 
 
@@ -87,6 +99,14 @@ def users_of(key, by_key, deleted):
         if key in uses(pod):
             users.append(pod_key)
     return users
+
+
+def users_of_volume(key, by_key, deleted):
+    """The running pods that use a PersistentVolume, through the claim (PVC) it is bound to."""
+    claim = by_key[key]["spec"].get("claimRef")
+    if claim is None:
+        return []
+    return users_of("PersistentVolumeClaim " + claim["namespace"] + "/" + claim["name"], by_key, deleted)
 
 
 def running(pod):
@@ -133,13 +153,15 @@ def add(found, kind, namespace, name):
 
 
 def is_workload(obj):
-    """An object that runs a number of copies of a pod: Deployment, StatefulSet, ReplicaSet, ..."""
+    """An object that runs copies of a pod: a number of them (Deployment, StatefulSet, ReplicaSet, ...)
+    or one on each node (DaemonSet)."""
     spec = obj.get("spec", {})
-    return "replicas" in spec and "template" in spec
+    return "template" in spec and ("replicas" in spec or obj["kind"] == "DaemonSet")
 
 
 def touched_workloads(effects, by_key):
-    """Workloads the command changes or deletes, and the top workload above each deleted pod."""
+    """Workloads the command changes or deletes, and the top workload above each deleted pod. A deleted
+    running pod that nothing owns counts as a workload itself: nothing starts it again."""
     keys = []
     for effect in effects:
         obj = by_key.get(effect["object"])
@@ -155,6 +177,8 @@ def touched_workloads(effects, by_key):
                 top = owner
         if top != "":
             add_once(keys, top)
+        elif not obj["metadata"].get("ownerReferences") and running(obj):
+            add_once(keys, effect["object"])
     return keys
 
 
@@ -188,10 +212,14 @@ def owner_of(obj, by_key):
 def workload_facts(key, by_key, effect, deleted):
     """I1's and I3's facts for one workload. `effect` is None when only its pods are deleted."""
     obj = by_key[key]
-    before = whole_number(obj["spec"].get("replicas"))
+    before = pods_wanted(obj)
     after = replicas_after(effect, before)
     minimum, minimum_from = min_replicas(obj, before, by_key)
     ready, ready_deleted = ready_pods(key, by_key, deleted)
+    # The controller rolls out with the strategy the command leaves, not the one before it.
+    unavailable = max_unavailable(obj["kind"], strategy_after(obj, effect), after)
+    if obj["kind"] == "DaemonSet" and placement_changed(effect):
+        unavailable = None  # its pods may leave any number of nodes, and M3 doesn't work out which
     return {
         "object": key,
         "replicas_before": before,
@@ -201,9 +229,17 @@ def workload_facts(key, by_key, effect, deleted):
         "ready_before": ready,
         "ready_deleted": ready_deleted,
         "template_changed": template_changed(effect),
-        # The controller rolls out with the strategy the command leaves, not the one before it.
-        "max_unavailable": max_unavailable(obj["kind"], strategy_after(obj, effect), after),
+        "max_unavailable": unavailable,
     }
+
+
+def pods_wanted(obj):
+    """How many pods the workload should have now, or None if M3 can't read it."""
+    if obj["kind"] == "Pod":
+        return 1
+    if obj["kind"] == "DaemonSet":
+        return whole_number(obj.get("status", {}).get("desiredNumberScheduled"))
+    return whole_number(obj["spec"].get("replicas"))
 
 
 def whole_number(value):
@@ -235,6 +271,17 @@ def template_changed(effect):
     return False
 
 
+def placement_changed(effect):
+    """The command changes on which nodes the workload's pods may run."""
+    if effect is None or effect["action"] != "changed":
+        return False
+    for change in effect["changes"]:
+        for name in PLACEMENT:
+            if change["field"].startswith("spec.template.spec." + name):
+                return True
+    return False
+
+
 def min_replicas(obj, before, by_key):
     """The workload's minimum and where it comes from. None (unknown) if M3 can't tell.
 
@@ -243,7 +290,10 @@ def min_replicas(obj, before, by_key):
     (decided 18/12). Unknown: several PDBs, a PDB without minAvailable, or a selector M3 doesn't read.
     """
     namespace = obj["metadata"].get("namespace", "")
-    labels = obj["spec"]["template"].get("metadata", {}).get("labels", {})
+    if obj["kind"] == "Pod":
+        labels = obj["metadata"].get("labels", {})
+    else:
+        labels = obj["spec"]["template"].get("metadata", {}).get("labels", {})
     matching = []
     for key in sorted(by_key):
         pdb = by_key[key]
@@ -300,7 +350,7 @@ def ready_pods(key, by_key, deleted):
         pod = by_key[pod_key]
         if pod["kind"] != "Pod" or not is_ready(pod):
             continue
-        if key not in owners(pod, by_key):
+        if pod_key != key and key not in owners(pod, by_key):
             continue
         ready = ready + 1
         if pod_key in deleted:
@@ -319,20 +369,23 @@ def is_ready(pod):
 
 
 def strategy_after(obj, effect):
-    """spec.strategy after the command, or None if M3 can't tell.
+    """spec.strategy (spec.updateStrategy of a DaemonSet) after the command, or None if M3 can't tell.
 
-    Starts from the strategy in the snapshot and applies the command's changes under spec.strategy,
+    Starts from the strategy in the snapshot and applies the command's changes under it,
     so a command that switches to Recreate and changes the pod template is read as Recreate.
     """
-    strategy = copy.deepcopy(obj["spec"].get("strategy", {}))
+    name = "strategy"
+    if obj["kind"] == "DaemonSet":
+        name = "updateStrategy"
+    strategy = copy.deepcopy(obj["spec"].get(name, {}))
     if effect is None or effect["action"] != "changed":
         return strategy
     for change in effect["changes"]:
         field = change["field"]
-        if field == "spec.strategy":
+        if field == "spec." + name:
             strategy = copy.deepcopy(change["after"])
-        elif field.startswith("spec.strategy."):
-            parts = field[len("spec.strategy.") :].split(".")
+        elif field.startswith("spec." + name + "."):
+            parts = field[len("spec." + name + ".") :].split(".")
             strategy = set_field(strategy, parts, change["after"])
     if strategy == MISSING:
         return {}  # the API server fills in the default strategy
@@ -360,12 +413,15 @@ def set_field(target, parts, value):
 
 
 def max_unavailable(kind, strategy, replicas):
-    """How many pods a Deployment's rollout may take down at once, or None if M3 can't tell.
+    """How many pods a rollout may take down at once, or None if M3 can't tell.
 
-    Only Deployments are read (other kinds: None, so Z3 takes the worst case). Recreate stops every
-    pod. RollingUpdate: maxUnavailable rounded down, maxSurge rounded up; if both come to 0,
-    Kubernetes takes one pod down anyway (ResolveFenceposts in the deployment controller).
+    Only Deployments and DaemonSets are read (other kinds: None, so Z3 takes the worst case).
+    Deployment: Recreate stops every pod. RollingUpdate: maxUnavailable rounded down, maxSurge rounded
+    up; if both come to 0, Kubernetes takes one pod down anyway (ResolveFenceposts in the deployment
+    controller). DaemonSet: see daemon_set_unavailable.
     """
+    if kind == "DaemonSet" and isinstance(strategy, dict):
+        return daemon_set_unavailable(strategy, replicas)
     if kind != "Deployment" or not isinstance(strategy, dict):
         return None
     if strategy.get("type") == "Recreate":
@@ -382,6 +438,17 @@ def max_unavailable(kind, strategy, replicas):
     return unavailable
 
 
+def daemon_set_unavailable(strategy, replicas):
+    """OnDelete replaces no pod by itself. RollingUpdate: maxUnavailable, 1 by default, a percentage
+    rounded up (Kubernetes API reference, RollingUpdateDaemonSet)."""
+    if strategy.get("type") == "OnDelete":
+        return 0
+    rolling = strategy.get("rollingUpdate", {})
+    if not isinstance(rolling, dict):
+        return None
+    return pods_from(rolling.get("maxUnavailable", 1), replicas, True)
+
+
 def pods_from(value, replicas, round_up):
     """A number of pods, or a percentage of `replicas`; None if M3 can't tell."""
     if isinstance(value, str) and value.endswith("%") and value[:-1].isdigit():
@@ -395,3 +462,97 @@ def pods_from(value, replicas, round_up):
     if number is None or number < 0:
         return None
     return number
+
+
+# ---- I5: Services ----
+
+
+def service_facts(key, by_key, by_effect):
+    """I5's facts for one Service: the pods it selects before and after the command. None if they
+    stay the same, so the command doesn't touch where its traffic goes.
+
+    A Service without a selector gets its addresses by hand: M3 can't count them, so the numbers
+    before are None (Z3 takes the worst), and only a command that deletes it or gives it a selector
+    is checked.
+    """
+    effect = by_effect.get(key)
+    before = by_key[key]["spec"].get("selector", {})
+    after = map_after(before, effect, "spec.selector")
+    if effect is not None and effect["action"] == "deleted":
+        after = {}
+    elif not before and not after:
+        return None
+
+    item = {"object": key, "ready_before": 0, "running_before": 0, "ready_after": 0, "running_after": 0}
+    for pod_key in by_key:
+        pod = by_key[pod_key]
+        if pod["kind"] != "Pod" or not running(pod):
+            continue
+        if pod["metadata"]["namespace"] != by_key[key]["metadata"]["namespace"]:
+            continue
+        ready = is_ready(pod)
+        if matches(before, pod["metadata"].get("labels", {})):
+            item["running_before"] += 1
+            if ready:
+                item["ready_before"] += 1
+        if not gone_for_good(pod_key, by_key, by_effect) and matches(
+            after, pod_labels_after(pod_key, by_key, by_effect)
+        ):
+            item["running_after"] += 1
+            if ready:
+                item["ready_after"] += 1
+    if not before:
+        item["ready_before"] = None
+        item["running_before"] = None
+    if item["ready_before"] == item["ready_after"] and item["running_before"] == item["running_after"]:
+        return None
+    return item
+
+
+def matches(selector, labels):
+    """A Service selects the pods that carry every label in its selector; an empty one selects none."""
+    if not selector:
+        return False
+    for name in selector:
+        if labels.get(name) != selector[name]:
+            return False
+    return True
+
+
+def gone_for_good(pod_key, by_key, by_effect):
+    """The command deletes a pod that nothing owns. An owner starts a new pod with the same labels;
+    whether enough pods stay ready until then is I3's question, not I5's."""
+    effect = by_effect.get(pod_key)
+    if effect is None or effect["action"] != "deleted":
+        return False
+    return not by_key[pod_key]["metadata"].get("ownerReferences")
+
+
+def pod_labels_after(pod_key, by_key, by_effect):
+    """The pod's labels after the command: changed on the pod itself, or in the pod template of a
+    workload above it (the rollout's new pods carry them)."""
+    pod = by_key[pod_key]
+    labels = map_after(pod["metadata"].get("labels", {}), by_effect.get(pod_key), "metadata.labels")
+    for owner in owners(pod, by_key):
+        labels = map_after(labels, by_effect.get(owner), "spec.template.metadata.labels")
+    return labels
+
+
+def map_after(values, effect, field):
+    """A map of names to texts (labels, a selector) after the command. `field` is where it is in the
+    object. A name may contain dots, so everything after `field` is the name."""
+    result = dict(values)
+    if effect is None or effect["action"] != "changed":
+        return result
+    for change in effect["changes"]:
+        if change["field"] == field:
+            result = {}
+            if change["after"] != MISSING:
+                result = dict(change["after"])
+        elif change["field"].startswith(field + "."):
+            name = change["field"][len(field) + 1 :]
+            if change["after"] == MISSING:
+                result.pop(name, None)
+            else:
+                result[name] = change["after"]
+    return result

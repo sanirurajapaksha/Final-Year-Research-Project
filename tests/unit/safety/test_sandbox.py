@@ -7,6 +7,7 @@ from argus.safety.solver import sandbox
 REQUEST = {
     "touched": [{"object": "Deployment hr/geo", "protected": False}],
     "used": [],
+    "services": [],
     "workloads": [
         {
             "object": "Deployment hr/geo",

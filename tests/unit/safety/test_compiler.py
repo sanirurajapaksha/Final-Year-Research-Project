@@ -24,8 +24,22 @@ def workload(**changes):
     return item
 
 
-def request(touched=None, used=None, workloads=None):
-    return {"touched": touched or [], "used": used or [], "workloads": workloads or [], "timeout_ms": 2000}
+def service(**changes):
+    """Facts for one Service: one ready pod before, none after. Override any field."""
+    item = {"object": "Service hr/geo", "ready_before": 1, "running_before": 1}
+    item.update({"ready_after": 0, "running_after": 0})
+    item.update(changes)
+    return item
+
+
+def request(touched=None, used=None, workloads=None, services=None):
+    return {
+        "touched": touched or [],
+        "used": used or [],
+        "workloads": workloads or [],
+        "services": services or [],
+        "timeout_ms": 2000,
+    }
 
 
 # ---- no rules ----
@@ -176,6 +190,61 @@ def test_i3_deleting_the_last_ready_pod_is_sat():
 def test_i3_deleting_one_of_three_ready_pods_is_unsat():
     result = solve(request(workloads=[workload(ready_deleted=1)]))
     assert result["z3_result"] == "unsat"
+
+
+# ---- I5 Services keep a pod ----
+
+
+def test_i5_a_service_that_loses_its_last_pod_is_sat():
+    result = solve(request(services=[service()]))
+    assert result["z3_result"] == "sat"
+    assert result["counterexample"]["I5 Service hr/geo"] == {
+        "ready pods selected before": 1,
+        "ready pods selected after": 0,
+        "running pods selected before": 1,
+        "running pods selected after": 0,
+    }
+
+
+def test_i5_a_service_that_keeps_one_ready_pod_is_unsat():
+    item = service(ready_before=3, running_before=3, ready_after=1, running_after=1)
+    assert solve(request(services=[item]))["z3_result"] == "unsat"
+
+
+def test_i5_losing_the_only_ready_pod_is_sat_even_if_another_one_runs():
+    item = service(ready_before=1, running_before=2, ready_after=0, running_after=1)
+    assert solve(request(services=[item]))["z3_result"] == "sat"
+
+
+def test_i5_giving_a_service_without_pods_a_pod_is_unsat():
+    # The usual repair of a wrong selector.
+    item = service(ready_before=0, running_before=0, ready_after=1, running_after=1)
+    result = solve(request(services=[item]))
+    assert result["z3_result"] == "unsat"
+    assert result["pre_state_violations"] == ["I5 Service hr/geo"]
+
+
+def test_i5_unknown_pods_before_are_sat():
+    result = solve(request(services=[service(ready_before=None, running_before=None)]))
+    assert result["z3_result"] == "sat"
+    assert "Service hr/geo: ready_before" in result["missing_facts"]
+
+
+# ---- every broken rule is named ----
+
+
+def test_every_workload_a_rollout_can_stop_is_named():
+    # Step 4 (22/12): with several Recreate databases in one command, only one was named.
+    items = []
+    for name in ["a", "b", "c"]:
+        item = workload(object="Deployment hr/" + name, replicas_before=1, replicas_after=1)
+        item.update({"min_replicas": 1, "ready_before": 1, "template_changed": True})
+        items.append(item)
+    items[2]["max_unavailable"] = 0  # c keeps its pod
+    result = solve(request(workloads=items))
+    assert result["violated_invariants"] == ["I3 Deployment hr/a", "I3 Deployment hr/b"]
+    for name in result["violated_invariants"]:
+        assert result["counterexample"][name]["ready pods during"] == 0
 
 
 # ---- errors: never an APPROVE ----

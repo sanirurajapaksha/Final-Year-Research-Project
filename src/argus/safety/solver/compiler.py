@@ -10,7 +10,7 @@ The question Z3 is asked:
     Facts(S0)  what the snapshot says before the command. A missing fact is left open,
                so Z3 may pick the value that breaks a rule (fail-safe).
     T          what command A changes, from the effects list.
-    I          the rules, one copy for each object the command touches (I1-I4).
+    I          the rules, one copy for each object the command touches (I1-I5).
 
     sat      some end state breaks a rule; Z3's model is the counterexample    -> BLOCK
     unsat    no end state breaks an encoded rule                               -> APPROVE
@@ -21,7 +21,7 @@ assuming I(S0) would then make every command look safe. Rules already broken bef
 are reported separately. Facts and T are checked for consistency first: if they contradict each
 other, the main check is unsat for the wrong reason, so that case is an error (BLOCK).
 
-"Not worse" (decided 18/12): a workload rule (I1, I3) also holds when the command leaves that
+"Not worse" (decided 18/12): a counting rule (I1, I3, I5) also holds when the command leaves that
 number no lower than before. So a partial repair of an already broken workload is approved, and
 anything that makes it worse is blocked.
 
@@ -32,6 +32,9 @@ The rules, for a touched object o:
         where ready_during = ready_before - ready_deleted - pods_down,
         and pods_down is anything from 0 to max_unavailable during a rollout (0 otherwise)
     I4  used_by_a_running_pod(o)  ->  exists_after(o)
+    I5  a Service still has a pod to send traffic to:
+        (ready_after >= 1    or  ready_after >= ready_before)  and
+        (running_after >= 1  or  running_after >= running_before)
 """
 
 import time
@@ -49,7 +52,7 @@ class EncodingError(ValueError):
 def solve(request: dict[str, Any]) -> dict[str, Any]:
     """Build the formula for one request and solve it. Returns a JSON-serialisable result.
 
-    request = {"touched": [...], "used": [...], "workloads": [...], "timeout_ms": int}
+    request = {"touched": [...], "used": [...], "workloads": [...], "services": [...], "timeout_ms": int}
     (the shape facts.request_for returns).
     """
     timeout_ms = _fact(request.get("timeout_ms", 5000), "timeout_ms")
@@ -60,6 +63,8 @@ def solve(request: dict[str, Any]) -> dict[str, Any]:
         _in_use_rule(item, parts)
     for item in request["workloads"]:
         _workload_rules(item, parts)
+    for item in request["services"]:
+        _service_rule(item, parts)
 
     formula = _formula(parts)
     checked = list(parts["rules"])
@@ -68,9 +73,8 @@ def solve(request: dict[str, Any]) -> dict[str, Any]:
     if error is not None:
         return _result(None, started, parts, checked, error=error, formula=formula)
     if answer == z3.sat:
-        violated = _violated(model, parts["rules"])
-        counterexample = _counterexample(model, parts["shown"], violated)
-        return _result("sat", started, parts, checked, violated, counterexample, formula=formula)
+        counterexample = _broken_rules(parts, model, timeout_ms)
+        return _result("sat", started, parts, checked, list(counterexample), counterexample, formula=formula)
     return _result(str(answer), started, parts, checked, formula=formula)
 
 
@@ -90,7 +94,8 @@ def _protected_rule(item: dict[str, Any], parts: dict[str, Any]) -> None:
 
 
 def _in_use_rule(item: dict[str, Any], parts: dict[str, Any]) -> None:
-    """I4 for one deleted ConfigMap, Secret, PVC or ServiceAccount: no running pod uses it."""
+    """I4 for one deleted ConfigMap, Secret, PVC, PersistentVolume or ServiceAccount: no running pod
+    uses it."""
     key = item["object"]
     used_by = item["used_by"]
     if not isinstance(used_by, list):
@@ -167,6 +172,32 @@ def _workload_rules(item: dict[str, Any], parts: dict[str, Any]) -> None:
         parts["already_broken"].append(i3)
 
 
+def _service_rule(item: dict[str, Any], parts: dict[str, Any]) -> None:
+    """I5 for one Service: it still selects a ready pod and a running pod, unless it had none."""
+    key = item["object"]
+    ready_before = z3.Int(key + ": ready_before")
+    running_before = z3.Int(key + ": running_before")
+    ready_after = z3.Int(key + ": ready_after")
+    running_after = z3.Int(key + ": running_after")
+    _pin(parts, key, item, "ready_before", ready_before)
+    _pin(parts, key, item, "running_before", running_before)
+    parts["change"].append(ready_after == _fact(item["ready_after"], "ready_after"))
+    parts["change"].append(running_after == _fact(item["running_after"], "running_after"))
+    name = "I5 " + key
+    parts["rules"][name] = z3.And(
+        z3.Or(ready_after >= 1, ready_after >= ready_before),
+        z3.Or(running_after >= 1, running_after >= running_before),
+    )
+    parts["shown"][name] = {
+        "ready pods selected before": ready_before,
+        "ready pods selected after": ready_after,
+        "running pods selected before": running_before,
+        "running pods selected after": running_after,
+    }
+    if item.get("ready_before") == 0:
+        parts["already_broken"].append(name)
+
+
 def _pin(parts: dict[str, Any], key: str, item: dict[str, Any], field: str, variable: z3.ArithRef) -> None:
     """Add a snapshot fact: the variable is within 0..INT32_MAX, and equals the value if it is known."""
     parts["facts"].append(variable >= 0)
@@ -235,24 +266,35 @@ def _check(
     return answer, None, None
 
 
-def _violated(model: z3.ModelRef, rules: dict[str, z3.BoolRef]) -> list[str]:
-    """Names of the rules that are false in the counterexample."""
-    violated = []
-    for name, rule in rules.items():
-        if z3.is_false(model.eval(rule, model_completion=True)):
-            violated.append(name)
-    return violated
+def _broken_rules(parts: dict[str, Any], model: z3.ModelRef, timeout_ms: int) -> dict[str, Any]:
+    """Every rule the command can break: {rule name: the values of a counterexample to that rule}.
 
-
-def _counterexample(model: z3.ModelRef, shown: dict[str, Any], violated: list[str]) -> dict[str, Any]:
-    """The values behind each broken rule, read from Z3's model as plain numbers and true/false."""
+    `model` is the main check's counterexample: one end state, which breaks at least one rule. Another
+    rule may break only in another end state (e.g. a rollout that stops a different pod), so each rule
+    that holds in `model` is asked about on its own. This adds names; the decision is already BLOCK.
+    """
+    solver = z3.Solver()
+    solver.set("timeout", timeout_ms)
+    solver.add(*parts["facts"], *parts["change"])
     counterexample = {}
-    for name in violated:
-        values = {}
-        for label, value in shown[name].items():
-            values[label] = _plain(model, value)
-        counterexample[name] = values
+    for name, rule in parts["rules"].items():
+        if z3.is_false(model.eval(rule, model_completion=True)):
+            counterexample[name] = _values(model, parts["shown"][name])
+            continue
+        solver.push()
+        solver.add(z3.Not(rule))
+        if solver.check() == z3.sat:
+            counterexample[name] = _values(solver.model(), parts["shown"][name])
+        solver.pop()
     return counterexample
+
+
+def _values(model: z3.ModelRef, shown: dict[str, Any]) -> dict[str, Any]:
+    """The values behind one rule, read from Z3's model as plain numbers and true/false."""
+    values = {}
+    for label, value in shown.items():
+        values[label] = _plain(model, value)
+    return values
 
 
 def _plain(model: z3.ModelRef, value: Any) -> Any:
