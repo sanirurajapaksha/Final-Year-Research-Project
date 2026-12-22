@@ -24,7 +24,9 @@ Z3's raw answer and the decision are separate fields.
 
 The copy (effects/cluster_copy.py) is a kube-apiserver and etcd on 127.0.0.1, Linux only; their
 binaries are in `copy_bin`. Starting it and loading the snapshot takes seconds, so a Verifier keeps
-one copy running for many commands. Each command's changes are undone on the copy before the next.
+one copy running for many commands. Each command's changes are undone on the copy. Before the next
+command the copy is brought up to date with the caller's snapshot and checked (effects/refresh.py);
+if that fails, a new copy is started.
 """
 
 import os
@@ -38,6 +40,7 @@ from argus.safety.command import prefilter
 from argus.safety.command.kubectl_ast import ParseError
 from argus.safety.effects.cluster_copy import ClusterCopy
 from argus.safety.effects.effects import CannotTell, api_group, effects
+from argus.safety.effects.refresh import refresh
 from argus.safety.solver import facts, sandbox
 
 # The copy's working folder. ClusterCopy.start deletes it and makes it again.
@@ -48,9 +51,10 @@ HIDDEN = "(hidden)"
 
 
 class Verifier:
-    """Checks many commands against one snapshot, on one copy of the cluster that stays running.
+    """Checks many commands on one copy of the cluster that stays running.
 
-    The copy starts on the first command that passes the pre-filter. Call stop() when done.
+    The copy starts on the first command that passes the pre-filter. Set `snapshot` to a newer one
+    at any time; the next command is checked against it. Call stop() when done.
     """
 
     def __init__(
@@ -71,8 +75,10 @@ class Verifier:
         self.solver_timeout_s = solver_timeout_s
         self.solver_memory_mb = solver_memory_mb
         self.copy = None
+        self.loaded = None  # the snapshot the copy holds
         self.state = None  # the copy's whole state after loading; effects() puts the copy back to it
         self.load_errors: list[str] = []
+        self.update_errors: list[str] = []  # why a running copy was replaced by a new one
         self.setup_ms: dict[str, float] = {}
 
     def start(self) -> None:
@@ -89,6 +95,7 @@ class Verifier:
             copy.stop()
             raise
         self.copy = copy
+        self.loaded = self.snapshot
 
     def stop(self) -> None:
         """Stop the copy, if it runs."""
@@ -105,6 +112,20 @@ class Verifier:
             rejection = prefilter.check(command)
         if rejection is not None:
             return _block(command, "pre-filter: " + rejection, "prefilter", timings)
+
+        # A running copy is brought up to the snapshot and checked, even if the snapshot is the same:
+        # an object that was deleted and put back has a new uid, which its owned objects don't know.
+        # A copy that died, or can't be updated, is dropped: a new one starts below.
+        if self.copy is not None and not self.copy.alive():
+            self.stop()
+        if self.copy is not None:
+            try:
+                with stage_timer(timings, "copy_update"):
+                    self.state = refresh(self.copy, self.loaded, self.snapshot, self.state)
+                self.loaded = self.snapshot
+            except Exception as error:
+                self.update_errors.append(type(error).__name__ + ": " + str(error))
+                self.stop()
 
         # The copy starts on the first command that needs it; its start-up times go in that verdict.
         if self.copy is None:

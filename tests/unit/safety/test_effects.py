@@ -87,11 +87,10 @@ class FakeCopy:
         self.calls = []
         self.replaced = []
         self.created = []
+        self.deleted = []
 
     def kubectl(self, args, stdin_text=None, timeout_s=60):
         self.calls.append(args)
-        if args[0] != "-v=6":  # force_delete while putting the copy back
-            return subprocess.CompletedProcess(args, 0, "", "")
         code, out, err = self.respond(args)
         return subprocess.CompletedProcess(args, code, out, err)
 
@@ -101,6 +100,9 @@ class FakeCopy:
     def replace(self, body, subresource):
         self.replaced.append((key_of(body), subresource))
         return 200, body
+
+    def delete(self, item):
+        self.deleted.append(key_of(item))
 
     def create_one(self, item, new_uids):
         self.created.append(key_of(item))
@@ -177,7 +179,7 @@ def test_a_dry_run_that_shows_no_change_is_decided_by_a_real_run_and_the_copy_is
             return 0, json.dumps(geo), ""  # scale prints the object as it was before the change
         return 0, "deployment.apps/geo scaled", ""
 
-    fake = FakeCopy(respond, states=[state_of(scaled), before, before])
+    fake = FakeCopy(respond, states=[state_of(scaled), before])
     found, note = effects(fake, before, "kubectl scale deploy geo --replicas=0 -n hr")
     assert found == [
         {
@@ -187,7 +189,7 @@ def test_a_dry_run_that_shows_no_change_is_decided_by_a_real_run_and_the_copy_is
         }
     ]
     assert fake.replaced == [("Deployment hr/geo", "")]
-    assert fake.states == []  # the state was listed three times: after the run, and twice to check
+    assert fake.states == []  # the state was listed twice: after the run, and to check the restore
 
 
 def test_a_copy_that_cant_be_put_back_is_a_copy_error():
@@ -217,7 +219,7 @@ def test_a_real_run_that_times_out_after_a_change_keeps_it_and_evicted_pods_coun
     evicted = copy.deepcopy(geo_pod)
     evicted["metadata"]["deletionTimestamp"] = "2026-12-17T00:00:00Z"
     before = state_of(node, geo_pod)
-    fake = FakeCopy(times_out, states=[state_of(cordoned, evicted), before, before])
+    fake = FakeCopy(times_out, states=[state_of(cordoned, evicted), before])
     found, note = effects(fake, before, "kubectl drain w1 --ignore-daemonsets")
     assert found == [
         {
@@ -228,6 +230,8 @@ def test_a_real_run_that_times_out_after_a_change_keeps_it_and_evicted_pods_coun
         {"object": "Pod hr/geo-1", "action": "deleted", "because": "it is marked for deletion"},
     ]
     assert "still running" in note
+    assert fake.states == []
+    assert fake.deleted == ["Pod hr/geo-1"]
     assert fake.created == ["Pod hr/geo-1"]  # a terminating pod is deleted and created again
 
 

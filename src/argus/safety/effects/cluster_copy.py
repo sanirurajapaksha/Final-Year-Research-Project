@@ -15,6 +15,7 @@ import http.client
 import json
 import os
 import shutil
+import signal
 import ssl
 import subprocess
 import time
@@ -73,6 +74,9 @@ SECRET_FIELDS = (
 
 TOKEN = "m3-copy-token"
 
+# kube-apiserver closes a connection that was idle for a while, so an older one is not used again.
+IDLE_LIMIT_S = 30
+
 
 class CopyError(Exception):
     """The copy could not start, load or answer. M3 then blocks the command (fail-closed)."""
@@ -92,6 +96,15 @@ def clean(obj):
         meta.pop(field, None)
     result.pop("status", None)
     return result
+
+
+def owner_keys(obj):
+    """The possible keys of each owner (an owner is in the same namespace or cluster-wide)."""
+    namespace = obj["metadata"].get("namespace", "")
+    keys = []
+    for ref in obj["metadata"].get("ownerReferences", []):
+        keys.append([ref["kind"] + " " + namespace + "/" + ref["name"], ref["kind"] + " /" + ref["name"]])
+    return keys
 
 
 def served_by_a_pod(obj):
@@ -225,6 +238,27 @@ def real_kubectl(kubectl_path="kubectl", timeout_s=120):
     return run
 
 
+def runs_from(pid, work_dir):
+    """True if process `pid` is an etcd or API server started with this working folder."""
+    try:
+        with open("/proc/" + str(pid) + "/cmdline", encoding="utf-8") as f:
+            return work_dir + "/" in f.read()
+    except OSError:
+        return False
+
+
+def parent_of(pid):
+    """The process that `pid` belongs to. Linux gives it another one when its own parent ends."""
+    try:
+        with open("/proc/" + str(pid) + "/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("PPid:"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+
 class ClusterCopy:
     """One running copy: start it, load a snapshot, run kubectl on it, stop it."""
 
@@ -260,6 +294,7 @@ class ClusterCopy:
         self.tls.verify_mode = ssl.CERT_NONE
         # One connection, kept open: a new TLS connection per request is slow.
         self.connection = None
+        self.last_used = 0.0
 
     def kubectl(self, args, stdin_text=None, timeout_s=60):
         """Run kubectl on the copy only. Returns the finished process."""
@@ -292,6 +327,10 @@ class ClusterCopy:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
         headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+        if self.connection is not None and time.monotonic() - self.last_used > IDLE_LIMIT_S:
+            self.connection.close()
+            self.connection = None
+        self.last_used = time.monotonic()
         if self.connection is None:
             self.connection = http.client.HTTPSConnection(
                 "127.0.0.1", self.port, context=self.tls, timeout=30
@@ -314,6 +353,7 @@ class ClusterCopy:
             if not os.path.exists(os.path.join(self.bin_dir, name)):
                 raise CopyError(name + " not found in " + self.bin_dir)
         started = time.perf_counter()
+        self._stop_leftover()
         shutil.rmtree(self.work_dir, ignore_errors=True)
         os.makedirs(self.work_dir + "/home")
         os.makedirs(self.work_dir + "/certs")
@@ -365,9 +405,14 @@ class ClusterCopy:
                 stderr=subprocess.STDOUT,
             )
         )
+        pids = []
+        for process in self.processes:
+            pids.append(process.pid)
+        with open(self.work_dir + "/running.json", "w", encoding="utf-8") as f:
+            json.dump({"started_by": os.getpid(), "servers": pids}, f)
 
         for _attempt in range(120):
-            if not self._alive():
+            if not self.alive():
                 break
             try:
                 status, _answer = self.api("GET", "/readyz")
@@ -378,6 +423,25 @@ class ClusterCopy:
             time.sleep(0.5)
         self.stop()
         raise CopyError("the copy did not start; see the logs in " + self.work_dir)
+
+    def _stop_leftover(self):
+        """Stop a copy left running in this folder by a program that was killed: it still holds the
+        ports. Raises CopyError if the program that started it is still running."""
+        try:
+            with open(self.work_dir + "/running.json", encoding="utf-8") as f:
+                left = json.load(f)
+        except (OSError, ValueError):
+            return  # no copy was started here, or the program was killed while writing this file
+        for pid in left["servers"]:
+            if not runs_from(pid, self.work_dir):
+                continue
+            if parent_of(pid) == left["started_by"]:
+                raise CopyError("another M3 is using the copy in " + self.work_dir)
+            os.kill(pid, signal.SIGKILL)
+            for _attempt in range(50):
+                if not runs_from(pid, self.work_dir):
+                    break
+                time.sleep(0.1)
 
     def _write_keys_and_kubeconfig(self):
         """The service-account key pair, the copy's one admin token, and a kubeconfig for it."""
@@ -414,7 +478,7 @@ class ClusterCopy:
         with open(self.work_dir + "/kubeconfig", "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
 
-    def _alive(self):
+    def alive(self):
         """True while both server processes are still running (another copy on the port would
         answer /readyz, but our API server would have exited)."""
         for process in self.processes:
@@ -423,16 +487,14 @@ class ClusterCopy:
         return len(self.processes) == 2
 
     def stop(self):
-        """Stop the API server, then etcd."""
+        """Stop the API server, then etcd. They are killed, not asked to finish: the copy's data is
+        thrown away, and an API server without etcd takes a long time to end by itself."""
         if self.connection is not None:
             self.connection.close()
             self.connection = None
         for process in reversed(self.processes):
-            process.terminate()
-            try:
-                process.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                process.kill()
+            process.kill()
+            process.wait()
         self.processes = []
 
     def read_api_paths(self):
@@ -481,6 +543,17 @@ class ClusterCopy:
         body["metadata"]["resourceVersion"] = current["metadata"]["resourceVersion"]
         return self.api("PUT", uri + subresource, body)
 
+    def delete(self, obj):
+        """Delete one object at once. No controller or kubelet runs on the copy to finish a deletion,
+        so its finalizers are removed first. No answer is returned: the caller checks the copy's
+        state afterwards."""
+        uri = self.object_uri(obj, True)
+        status, current = self.api("GET", uri)
+        if status == 200 and current["metadata"].get("finalizers"):
+            del current["metadata"]["finalizers"]
+            self.api("PUT", uri, current)
+        self.api("DELETE", uri, {"apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": 0})
+
     def load(self, objects):
         """Create every snapshot object on the copy. Returns the errors, one line each.
 
@@ -513,18 +586,19 @@ class ClusterCopy:
             else:
                 rest.append(obj)
         new_uids = {}
-        errors.extend(self._create_in_rounds(first, new_uids))
+        errors.extend(self.create_in_rounds(first, new_uids))
         for obj in first:
             if obj["kind"] == "CustomResourceDefinition":
                 # A new CustomResourceDefinition adds its kind once the API server has set it up.
                 self.kubectl(["wait", "--for=condition=Established", "crd", "--all", "--timeout=30s"])
                 self.read_api_paths()
                 break
-        errors.extend(self._create_in_rounds(rest, new_uids))
+        errors.extend(self.create_in_rounds(rest, new_uids))
         return errors
 
-    def _create_in_rounds(self, objects, new_uids):
-        """Create what can be created; try the rest again until a round creates nothing."""
+    def create_in_rounds(self, objects, new_uids):
+        """Create what can be created; try the rest again until a round creates nothing.
+        An object already in `new_uids` (key -> uid on the copy) is replaced. Returns the errors."""
         snapshot_keys = set()
         for obj in objects:
             snapshot_keys.add(key_of(obj))
@@ -549,33 +623,29 @@ class ClusterCopy:
             self.incomplete_kinds.add(obj["kind"])
         return errors
 
-    def _owner_keys(self, obj):
-        """The possible keys of each owner (an owner is in the same namespace or cluster-wide)."""
-        namespace = obj["metadata"].get("namespace", "")
-        keys = []
-        for ref in obj["metadata"].get("ownerReferences", []):
-            keys.append([ref["kind"] + " " + namespace + "/" + ref["name"], ref["kind"] + " /" + ref["name"]])
-        return keys
-
     def _waits_for_owner(self, obj, snapshot_keys, new_uids):
         """True if an owner of `obj` is in the snapshot but not yet created on the copy."""
-        for candidates in self._owner_keys(obj):
+        for candidates in owner_keys(obj):
             for owner in candidates:
                 if owner in snapshot_keys and owner not in new_uids:
                     return True
         return False
 
     def create_one(self, obj, new_uids):
-        """Create one object, then write its status. Returns "" or the error.
+        """Create one object (or replace it, if it is in new_uids), then write its status.
+        Returns "" or the error.
         Also used to put an object back after a command ran on the copy (new_uids is then {})."""
         body = clean(obj)
         refs = body["metadata"].get("ownerReferences", [])
-        candidates_per_ref = self._owner_keys(body)
+        candidates_per_ref = owner_keys(body)
         for index in range(len(refs)):
             for owner in candidates_per_ref[index]:
                 if owner in new_uids:
                     refs[index]["uid"] = new_uids[owner]
-        status, answer = self.create(body)
+        if key_of(body) in new_uids:
+            status, answer = self.replace(body, "")
+        else:
+            status, answer = self.create(body)
         if status >= 300:
             return answer.get("message", "HTTP " + str(status))[:300]
         new_uids[key_of(answer)] = answer["metadata"]["uid"]

@@ -25,13 +25,32 @@ def no_copy_env(monkeypatch):
     monkeypatch.delenv("ARGUS_M3_COPY_WORK", raising=False)
 
 
-@pytest.fixture
-def recorded_verify(monkeypatch):
-    """Replaces verify with one that records its arguments and approves."""
-    calls = []
+@pytest.fixture(autouse=True)
+def no_copy_left_over():
+    """Each test starts and ends without a running copy."""
+    gate.stop_copy()
+    yield
+    gate.stop_copy()
 
-    def fake_verify(command, snapshot, **options):
-        calls.append({"command": command, "snapshot": snapshot, **options})
+
+class FakeVerifier:
+    """Stands in for Verifier: records what it was given, and approves."""
+
+    made = []
+
+    def __init__(self, snapshot, copy_bin, work_dir, namespace):
+        self.snapshot = snapshot
+        self.copy_bin = copy_bin
+        self.work_dir = work_dir
+        self.namespace = namespace
+        self.solver_timeout_s = None
+        self.solver_memory_mb = None
+        self.checked = []  # the snapshot each command was checked against
+        self.stopped = False
+        FakeVerifier.made.append(self)
+
+    def check(self, command):
+        self.checked.append(self.snapshot)
         return Verdict(
             command=command,
             decision="APPROVE",
@@ -41,8 +60,15 @@ def recorded_verify(monkeypatch):
             timings_ms={"prefilter": 0.1},
         )
 
-    monkeypatch.setattr(gate, "verify", fake_verify)
-    return calls
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def verifiers(monkeypatch):
+    FakeVerifier.made = []
+    monkeypatch.setattr(gate, "Verifier", FakeVerifier)
+    return FakeVerifier.made
 
 
 def test_without_a_snapshot_or_a_kube_context_the_command_is_blocked():
@@ -59,24 +85,52 @@ def test_a_given_snapshot_without_copy_binaries_is_blocked(no_copy_env):
     assert "prefilter" in verdict.timings_ms
 
 
-def test_the_settings_and_the_copy_folders_go_to_verify(monkeypatch, recorded_verify):
+def test_the_settings_and_the_copy_folders_go_to_the_verifier(monkeypatch, verifiers):
     monkeypatch.setenv("ARGUS_M3_COPY_BIN", "/opt/m3/bin")
     monkeypatch.setenv("ARGUS_M3_COPY_WORK", "/tmp/m3-work")
     settings = Settings(kube_context="", solver_timeout_s=7.0, solver_memory_mb=256)
     verdict = gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=settings)
-    assert recorded_verify[0]["copy_bin"] == "/opt/m3/bin"
-    assert recorded_verify[0]["work_dir"] == "/tmp/m3-work"
-    assert recorded_verify[0]["solver_timeout_s"] == 7.0
-    assert recorded_verify[0]["solver_memory_mb"] == 256
-    assert recorded_verify[0]["namespace"] == "default"
+    assert verifiers[0].copy_bin == "/opt/m3/bin"
+    assert verifiers[0].work_dir == "/tmp/m3-work"
+    assert verifiers[0].solver_timeout_s == 7.0
+    assert verifiers[0].solver_memory_mb == 256
+    assert verifiers[0].namespace == "default"
     assert verdict.decision is GateDecision.APPROVE
     assert verdict.z3_result is Z3Result.UNSAT
     assert verdict.reason == "no rule can break (3 checked)"
 
 
-def test_the_snapshot_and_namespace_are_read_from_the_kube_context_when_none_is_given(
-    monkeypatch, recorded_verify
-):
+def test_one_verifier_is_kept_and_gets_each_new_snapshot(verifiers):
+    first = empty_snapshot()
+    second = empty_snapshot()
+    gate.check(write(COMMAND), snapshot=first, settings=Settings(kube_context=""))
+    gate.check(write(COMMAND), snapshot=second, settings=Settings(kube_context="", solver_timeout_s=9.0))
+    assert len(verifiers) == 1
+    assert verifiers[0].checked[0] is first
+    assert verifiers[0].checked[1] is second
+    assert verifiers[0].solver_timeout_s == 9.0
+    assert verifiers[0].stopped is False
+
+
+def test_another_namespace_or_copy_folder_gets_a_new_verifier(monkeypatch, verifiers):
+    snapshot = empty_snapshot()
+    gate.check(write(COMMAND), snapshot=snapshot, settings=Settings(kube_context=""))
+    gate.check(write(COMMAND), snapshot=dict(snapshot, namespace="hr"), settings=Settings(kube_context=""))
+    monkeypatch.setenv("ARGUS_M3_COPY_WORK", "/tmp/another")
+    gate.check(write(COMMAND), snapshot=dict(snapshot, namespace="hr"), settings=Settings(kube_context=""))
+    assert [v.namespace for v in verifiers] == ["default", "hr", "hr"]
+    assert [v.stopped for v in verifiers] == [True, True, False]
+
+
+def test_stop_copy_stops_the_verifier_and_the_next_command_gets_a_new_one(verifiers):
+    gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=Settings(kube_context=""))
+    gate.stop_copy()
+    gate.stop_copy()  # a second call does nothing
+    gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=Settings(kube_context=""))
+    assert [v.stopped for v in verifiers] == [True, False]
+
+
+def test_the_snapshot_and_namespace_are_read_from_the_kube_context_when_none_is_given(monkeypatch, verifiers):
     contexts = []
 
     def fake_read_snapshot(context, run):
@@ -88,9 +142,10 @@ def test_the_snapshot_and_namespace_are_read_from_the_kube_context_when_none_is_
 
     monkeypatch.setattr(gate, "read_snapshot", fake_read_snapshot)
     monkeypatch.setattr(gate, "context_namespace", fake_context_namespace)
-    gate.check(write(COMMAND), settings=Settings(kube_context="kind-kind"))
+    verdict = gate.check(write(COMMAND), settings=Settings(kube_context="kind-kind"))
     assert contexts == ["kind-kind"]
-    assert recorded_verify[0]["namespace"] == "hotel-reservation"
+    assert verifiers[0].namespace == "hotel-reservation"
+    assert "snapshot" in verdict.timings_ms
 
 
 def test_a_failed_snapshot_read_blocks_the_command(monkeypatch):

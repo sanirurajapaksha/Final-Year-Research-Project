@@ -65,6 +65,7 @@ class FakeCopy:
         self.incomplete_kinds = set()
         self.started = 0
         self.stopped = False
+        self.running = True
         FakeCopy.made.append(self)
 
     def start(self):
@@ -76,6 +77,12 @@ class FakeCopy:
 
     def state(self):
         return {}
+
+    def create_in_rounds(self, objects, uids):
+        return []
+
+    def alive(self):
+        return self.running
 
     def stop(self):
         self.stopped = True
@@ -165,6 +172,63 @@ def test_one_copy_serves_many_commands_and_its_start_up_times_go_in_the_first_ve
     assert fake_copy.made[0].stopped is True
     assert "copy_start" in first.timings_ms
     assert "copy_start" not in second.timings_ms
+
+
+def refresh_recorder(calls, error=None):
+    """Stands in for refresh: records the two snapshots, then answers or fails."""
+
+    def fake_refresh(copy, old, new, state):
+        calls.append((old, new))
+        if error is not None:
+            raise error
+        return {"refreshed": True}
+
+    return fake_refresh
+
+
+def test_a_running_copy_is_brought_up_to_the_snapshot_before_each_command(fake_copy, monkeypatch):
+    calls = []
+    monkeypatch.setattr(verify_module, "refresh", refresh_recorder(calls))
+    monkeypatch.setattr(verify_module, "effects", effects_returning([]))
+    verifier = Verifier(EMPTY, "/bin-dir")
+    verifier.check(SCALE)
+    newer = dict(EMPTY)
+    verifier.snapshot = newer
+    second = verifier.check(SCALE)
+    verifier.check(SCALE)
+    assert len(calls) == 2  # none for the first command: its copy is new
+    assert calls[0][0] is EMPTY
+    assert calls[0][1] is newer
+    assert calls[1][0] is newer  # the same snapshot: only a check
+    assert calls[1][1] is newer
+    assert verifier.state == {"refreshed": True}
+    assert "copy_update" in second.timings_ms
+    assert len(fake_copy.made) == 1
+
+
+def test_a_copy_that_cannot_be_updated_is_replaced_by_a_new_one(fake_copy, monkeypatch):
+    calls = []
+    monkeypatch.setattr(verify_module, "refresh", refresh_recorder(calls, CopyError("Pod hr/a is missing")))
+    monkeypatch.setattr(verify_module, "effects", effects_returning([]))
+    verifier = Verifier(EMPTY, "/bin-dir")
+    verifier.check(SCALE)
+    verifier.snapshot = dict(EMPTY)
+    second = verifier.check(SCALE)
+    assert len(fake_copy.made) == 2
+    assert fake_copy.made[0].stopped is True
+    assert verifier.update_errors == ["CopyError: Pod hr/a is missing"]
+    assert second.decision == "APPROVE"  # checked on the new copy
+    assert "copy_start" in second.timings_ms
+
+
+def test_a_copy_that_died_is_replaced_by_a_new_one(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning([]))
+    verifier = Verifier(EMPTY, "/bin-dir")
+    verifier.check(SCALE)
+    fake_copy.made[0].running = False
+    assert verifier.check(SCALE).decision == "APPROVE"
+    assert len(fake_copy.made) == 2
+    assert fake_copy.made[0].stopped is True
 
 
 def test_verify_stops_the_copy_after_one_command(fake_copy, monkeypatch):
