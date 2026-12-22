@@ -9,10 +9,15 @@
 ## Entry points
 - `verify.verify(command, snapshot, copy_bin) -> Verdict`: M3's own entry point, for one command. Plain inputs, so it works with any agent's commands and can be tested on its own.
 - `verify.Verifier(snapshot, copy_bin).check(command) -> Verdict`: the same, for many commands on one running copy (starting a copy and loading the snapshot takes seconds). Call `stop()` when done.
-- `gate.check(ProposedAction, snapshot=None, settings=None) -> SafetyVerdict`: the Argus adapter. M4's execution handler and the SREGym agent call it. With no snapshot it reads one from `ARGUS_KUBE_CONTEXT` (read only) for each command.
+- `gate.check(ProposedAction, snapshot=None, settings=None) -> SafetyVerdict`: the Argus adapter. M4's execution handler and the SREGym agent call it. With no snapshot it reads one from `ARGUS_KUBE_CONTEXT` (read only) for each command. One copy stays running between commands; `gate.stop_copy()` stops it, and it also stops when the program ends.
 - `python -m argus.safety`: the command line (below).
 
 The copy needs Linux (WSL works) and the `kube-apiserver` and `etcd` binaries (v1.32.5 tested), in the folder `copy_bin`, `--copy-bin` or `ARGUS_M3_COPY_BIN`. Its working folder (`ARGUS_M3_COPY_WORK`, default `argus-m3-copy` in the temp folder) is deleted and made again on every start.
+
+**The running copy.** Before each command the copy is brought up to date with the new snapshot: only the objects that changed are deleted, replaced or created. Then the whole copy is checked. If anything is wrong, or the copy died, a new copy is started; if that fails too, the command is blocked.
+- One program at a time per working folder and machine: the ports are fixed (16443, 12379, 12380). A second program is blocked with the reason "another M3 is using the copy".
+- One command at a time: not safe for threads.
+- If the program is killed, its copy keeps running until the next start in the same folder, which stops it.
 
 ## Command line
 ```
@@ -49,6 +54,7 @@ safety/
 | 0 | `command/parser.py` | The older per-verb layer: the command → what it changes. `effects/` replaces it; `verify.py` no longer calls it. | to retire |
 | 1 | `effects/cluster_copy.py` | The throwaway copy: a Kubernetes API server and etcd on 127.0.0.1, loaded from a read-only snapshot of the real cluster. | built |
 | 1 | `effects/effects.py` | What the command would change, worked out on the copy, plus the four delete rules. | built |
+| 1 | `effects/refresh.py` | Brings the running copy up to date with a new snapshot, and checks it. | built |
 | 2 | `solver/facts.py` | The effects list + the snapshot → the facts rules I1–I5 need, only for the objects the command touches. Plain Python. | built |
 | 2 | `solver/compiler.py` | Those facts → the Z3 formula for this command (Facts ∧ T ∧ ¬I), then solve it. | built |
 | 2 | `solver/worker.py`, `solver/sandbox.py` | Run the compiler in a separate process with a time limit (plus CPU and memory caps on Linux). | kept |

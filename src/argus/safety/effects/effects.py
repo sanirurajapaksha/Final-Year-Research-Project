@@ -415,14 +415,14 @@ def restore(copy, before, after):
     """Put the copy back to `before` after a real run. Raises CopyError if it can't."""
     for key in after:
         if key not in before:
-            force_delete(copy, after[key])
+            copy.delete(after[key])
     for key in before:
         if key not in after:
             copy.create_one(before[key], {})
         elif changes_between(before[key], after[key]):
             if "deletionTimestamp" in after[key]["metadata"]:
                 # A terminating object can't be edited back: delete it and create it again.
-                force_delete(copy, after[key])
+                copy.delete(after[key])
                 copy.create_one(before[key], {})
             else:
                 # Replacing keeps the object's uid, which kubectl follows (e.g. rollout undo).
@@ -431,21 +431,15 @@ def restore(copy, before, after):
                     copy.replace(before[key], "/status")
     # Some changes can't be replaced back (e.g. an approved CSR): delete and create those again.
     now = copy.state()
-    for effect in diff_states(before, now):
-        if effect["action"] == "changed":
-            force_delete(copy, now[effect["object"]])
-            copy.create_one(before[effect["object"]], {})
-    leftover = diff_states(before, copy.state())
+    leftover = diff_states(before, now)
+    if leftover:
+        for effect in leftover:
+            if effect["action"] == "changed":
+                copy.delete(now[effect["object"]])
+                copy.create_one(before[effect["object"]], {})
+        leftover = diff_states(before, copy.state())
     if leftover:
         raise CopyError("the copy could not be put back; first difference: " + json.dumps(leftover[0])[:300])
-
-
-def force_delete(copy, obj):
-    """Delete an object from the copy at once. No controller or kubelet runs on the copy to finish
-    a deletion, so its finalizers are removed first and the delete doesn't wait."""
-    body = json.dumps(obj)
-    copy.kubectl(["patch", "-f", "-", "--type=merge", "-p", '{"metadata":{"finalizers":null}}'], body)
-    copy.kubectl(["delete", "-f", "-", "--grace-period=0", "--force", "--wait=false"], body)
 
 
 def diff_states(before, after):

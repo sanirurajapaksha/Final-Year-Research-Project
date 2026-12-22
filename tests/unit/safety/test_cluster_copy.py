@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -259,6 +260,12 @@ class FakeCopy(ClusterCopy):
             return 404, {"message": "not found"}
         if method == "GET":
             return 200, copy.deepcopy(self.objects[item])
+        if method == "DELETE":
+            if self.objects[item]["metadata"].get("finalizers"):
+                self.objects[item]["metadata"]["deletionTimestamp"] = "2026-12-22T00:00:00Z"
+            else:
+                del self.objects[item]
+            return 200, {}
         stored = copy.deepcopy(body)
         stored["metadata"]["uid"] = self.objects[item]["metadata"]["uid"]
         self.objects[item] = stored
@@ -362,6 +369,34 @@ def test_a_change_the_api_server_made_on_create_is_put_back():
     assert fake.objects["/api/v1/nodes/w1"]["spec"] == {"podCIDR": "10.244.1.0/24"}
 
 
+def test_an_object_already_on_the_copy_is_replaced_and_keeps_its_uid():
+    fake = FakeCopy()
+    fake.read_api_paths()
+    uids = {}
+    assert fake.create_in_rounds([pod("geo-1", status={"phase": "Pending"})], uids) == []
+    uid = uids["Pod hr/geo-1"]
+    assert fake.create_in_rounds([pod("geo-1", status={"phase": "Running"})], uids) == []
+    assert uids["Pod hr/geo-1"] == uid
+    stored = fake.objects["/api/v1/namespaces/hr/pods/geo-1"]
+    assert stored["status"] == {"phase": "Running"}
+
+
+def test_delete_removes_an_object_even_if_a_finalizer_holds_it():
+    fake = FakeCopy()
+    held = pod("geo-1")
+    held["metadata"]["finalizers"] = ["example.com/wait"]
+    fake.load([held, pod("geo-2")])
+    fake.delete(held)
+    assert list(fake.objects) == ["/api/v1/namespaces/hr/pods/geo-2"]
+
+
+def test_delete_of_an_object_that_is_already_gone_does_nothing():
+    fake = FakeCopy()
+    fake.load([pod("geo-2")])
+    fake.delete(pod("geo-1"))
+    assert list(fake.objects) == ["/api/v1/namespaces/hr/pods/geo-2"]
+
+
 def test_status_is_written_back_after_the_object_is_created():
     fake = FakeCopy()
     assert fake.load([pod("geo-1", status={"phase": "Running"})]) == []
@@ -381,6 +416,85 @@ def test_a_kind_without_a_status_path_keeps_status_in_the_object():
     fake.api = no_status_path
     assert fake.load([pod("geo-1", status={"phase": "Running"})]) == []
     assert fake.objects["/api/v1/namespaces/hr/pods/geo-1"]["status"] == {"phase": "Running"}
+
+
+def test_a_connection_that_was_idle_for_long_is_not_used_again(monkeypatch):
+    class FakeConnection:
+        made = []
+
+        def __init__(self, *args, **kwargs):
+            self.closed = False
+            FakeConnection.made.append(self)
+
+        def request(self, method, path, body, headers):
+            pass
+
+        def getresponse(self):
+            return self
+
+        status = 200
+
+        def read(self):
+            return b"ok"
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(cluster_copy.http.client, "HTTPSConnection", FakeConnection)
+    the_copy = ClusterCopy("bin", "/work")
+    the_copy.api("GET", "/readyz")
+    the_copy.api("GET", "/readyz")
+    assert len(FakeConnection.made) == 1
+    the_copy.last_used = the_copy.last_used - cluster_copy.IDLE_LIMIT_S - 1
+    the_copy.api("GET", "/readyz")
+    assert [c.closed for c in FakeConnection.made] == [True, False]
+
+
+# A copy left running by a program that was killed
+
+
+def write_running(folder, started_by, pid):
+    with open(folder / "running.json", "w", encoding="utf-8") as f:
+        json.dump({"started_by": started_by, "servers": [pid]}, f)
+
+
+def server_in(folder):
+    """A harmless process whose command line names the folder, as the copy's servers do."""
+    program = "import time; time.sleep(60)"
+    return subprocess.Popen([sys.executable, "-c", program, str(folder) + "/etcd"])
+
+
+def test_no_leftover_copy_is_nothing_to_stop(tmp_path):
+    ClusterCopy("bin", str(tmp_path))._stop_leftover()
+    (tmp_path / "running.json").write_text('{"started_by": 1, "ser', encoding="utf-8")  # cut short
+    ClusterCopy("bin", str(tmp_path))._stop_leftover()
+    write_running(tmp_path, started_by=1, pid=999999999)  # recorded, but no longer running
+    ClusterCopy("bin", str(tmp_path))._stop_leftover()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+def test_a_leftover_copy_is_stopped(tmp_path):
+    server = server_in(tmp_path)
+    try:
+        time.sleep(0.2)
+        write_running(tmp_path, started_by=999999999, pid=server.pid)  # its own program is gone
+        ClusterCopy("bin", str(tmp_path))._stop_leftover()
+        assert server.wait(timeout=5) == -9
+    finally:
+        server.kill()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+def test_a_copy_that_another_running_program_uses_is_left_alone(tmp_path):
+    server = server_in(tmp_path)
+    try:
+        time.sleep(0.2)
+        write_running(tmp_path, started_by=os.getpid(), pid=server.pid)
+        with pytest.raises(CopyError, match="another M3"):
+            ClusterCopy("bin", str(tmp_path))._stop_leftover()
+        assert server.poll() is None
+    finally:
+        server.kill()
 
 
 # The real copy (Linux, with the binaries; skipped otherwise)
