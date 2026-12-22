@@ -288,3 +288,166 @@ def test_delete_a_pvc_a_running_pod_uses_is_sat():
 def test_a_refused_command_changes_nothing_and_is_unsat():
     result = solve_effects([], GEO_APP)
     assert result["z3_result"] == "unsat"
+
+
+# ---- the gaps step 4 found (22/12): Services, DaemonSets, lone pods, volumes ----
+
+
+def service(selector, name="geo"):
+    spec = {}
+    if selector is not None:
+        spec["selector"] = selector
+    return {"kind": "Service", "metadata": meta(name), "spec": spec}
+
+
+def labelled_pod(name="geo-1-a", ready=True, app="geo"):
+    result = pod(name, ready=ready)
+    result["metadata"]["labels"] = {"io.app": app}
+    return result
+
+
+SERVED = [deployment(), replica_set(), labelled_pod(), service({"io.app": "geo"})]
+
+
+def test_deleting_a_service_with_a_pod_is_sat():
+    result = solve_effects([{"object": "Service hr/geo", "action": "deleted"}], SERVED)
+    assert result["violated_invariants"] == ["I5 Service hr/geo"]
+
+
+def test_deleting_a_service_whose_pod_runs_but_is_not_ready_is_sat():
+    # During an incident: when the pod recovers, nothing would reach it.
+    objects = [labelled_pod(ready=False), service({"io.app": "geo"})]
+    result = solve_effects([{"object": "Service hr/geo", "action": "deleted"}], objects)
+    assert result["violated_invariants"] == ["I5 Service hr/geo"]
+
+
+def test_deleting_a_service_that_selects_no_pod_is_unsat():
+    objects = [labelled_pod(), service({"io.app": "old"})]
+    assert solve_effects([{"object": "Service hr/geo", "action": "deleted"}], objects)["z3_result"] == "unsat"
+
+
+def test_deleting_a_service_without_a_selector_is_sat():
+    result = solve_effects([{"object": "Service hr/geo", "action": "deleted"}], [service(None)])
+    assert result["z3_result"] == "sat"
+    assert "Service hr/geo: ready_before" in result["missing_facts"]
+
+
+def test_pointing_a_service_at_no_pod_is_sat_and_repairing_it_is_unsat():
+    breaks = [changed("Service hr/geo", "spec.selector.io.app", "geo", "nope")]
+    assert solve_effects(breaks, SERVED)["violated_invariants"] == ["I5 Service hr/geo"]
+    objects = [labelled_pod(), service({"io.app": "nope"})]
+    repairs = [changed("Service hr/geo", "spec.selector.io.app", "nope", "geo")]
+    assert solve_effects(repairs, objects)["z3_result"] == "unsat"
+
+
+def test_a_service_change_that_keeps_its_pods_needs_no_rule():
+    effects = [changed("Service hr/geo", "metadata.labels", "(none)", {"team": "sre"})]
+    assert facts.request_for(effects, SERVED, 2000)["services"] == []
+
+
+def test_removing_the_label_a_service_uses_is_sat_for_the_only_pod():
+    effects = [changed("Pod hr/geo-1-a", "metadata.labels.io.app", "geo", "(none)")]
+    assert solve_effects(effects, SERVED)["violated_invariants"] == ["I5 Service hr/geo"]
+    # With a second ready pod behind the Service, it is a normal way to look at one pod.
+    two = SERVED + [labelled_pod("geo-1-b")]
+    assert solve_effects(effects, two)["z3_result"] == "unsat"
+
+
+def test_changing_the_template_label_a_service_uses_is_sat():
+    field = "spec.template.metadata.labels.io.app"
+    effects = [changed("Deployment hr/geo", field, "geo", "geo-v2")]
+    assert solve_effects(effects, SERVED)["violated_invariants"] == ["I5 Service hr/geo"]
+
+
+def test_a_deleted_pod_with_an_owner_still_counts_for_its_service():
+    # Its owner starts a new one. I3 decides whether enough pods stay ready until then.
+    effects = [{"object": "Pod hr/geo-1-a", "action": "deleted"}]
+    request = facts.request_for(effects, SERVED, 2000)
+    assert request["services"] == []
+    assert solve(request)["violated_invariants"] == ["I3 Deployment hr/geo"]
+
+
+def test_a_service_in_another_namespace_is_not_affected():
+    other = service({"io.app": "geo"})
+    other["metadata"]["namespace"] = "shop"
+    effects = [changed("Pod hr/geo-1-a", "metadata.labels.io.app", "geo", "(none)")]
+    assert facts.request_for(effects, [labelled_pod(), other], 2000)["services"] == []
+
+
+def daemon_set(wanted=3, strategy=None):
+    spec = {"template": {"metadata": {"labels": {"app": "agent"}}, "spec": {}}}
+    if strategy is not None:
+        spec["updateStrategy"] = strategy
+    status = {"desiredNumberScheduled": wanted}
+    return {"kind": "DaemonSet", "metadata": meta("agent"), "spec": spec, "status": status}
+
+
+def agent_pods(count=3):
+    pods = []
+    for i in range(count):
+        item = pod("agent-" + str(i))
+        item["metadata"]["ownerReferences"] = [{"kind": "DaemonSet", "name": "agent"}]
+        pods.append(item)
+    return pods
+
+
+RESTART = "spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"
+
+
+def test_deleting_a_daemon_set_is_sat():
+    effects = [{"object": "DaemonSet hr/agent", "action": "deleted"}]
+    for item in agent_pods():
+        effects.append({"object": facts.key_of(item), "action": "deleted"})
+    result = solve_effects(effects, [daemon_set()] + agent_pods())
+    assert result["violated_invariants"] == ["I1 DaemonSet hr/agent", "I3 DaemonSet hr/agent"]
+
+
+def test_restarting_a_daemon_set_goes_one_pod_at_a_time():
+    effects = [changed("DaemonSet hr/agent", RESTART, "(none)", "now")]
+    assert solve_effects(effects, [daemon_set()] + agent_pods())["z3_result"] == "unsat"
+    # On one node there is only one pod, and it stops first.
+    assert solve_effects(effects, [daemon_set(1)] + agent_pods(1))["z3_result"] == "sat"
+
+
+def test_deleting_one_daemon_set_pod_of_three_is_unsat():
+    effects = [{"object": "Pod hr/agent-0", "action": "deleted"}]
+    assert solve_effects(effects, [daemon_set()] + agent_pods())["z3_result"] == "unsat"
+
+
+def test_moving_a_daemon_set_to_other_nodes_is_sat():
+    effects = [changed("DaemonSet hr/agent", "spec.template.spec.nodeSelector", "(none)", {"disk": "ssd"})]
+    result = solve_effects(effects, [daemon_set()] + agent_pods())
+    assert result["violated_invariants"] == ["I3 DaemonSet hr/agent"]
+
+
+def test_max_unavailable_of_a_daemon_set():
+    assert facts.max_unavailable("DaemonSet", {}, 4) == 1
+    assert facts.max_unavailable("DaemonSet", {"type": "OnDelete"}, 4) == 0
+    half = {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": "30%"}}
+    assert facts.max_unavailable("DaemonSet", half, 4) == 2  # 1.2, rounded up
+    assert facts.max_unavailable("DaemonSet", {"rollingUpdate": "odd"}, 4) is None
+
+
+def test_strategy_after_reads_a_daemon_set_s_update_strategy():
+    obj = daemon_set(strategy={"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1}})
+    effect = changed("DaemonSet hr/agent", "spec.updateStrategy.rollingUpdate.maxUnavailable", 1, "100%")
+    assert facts.strategy_after(obj, effect)["rollingUpdate"]["maxUnavailable"] == "100%"
+
+
+def test_deleting_a_running_pod_that_nothing_owns_is_sat():
+    lone = pod("tool")
+    del lone["metadata"]["ownerReferences"]
+    effects = [{"object": "Pod hr/tool", "action": "deleted"}]
+    assert solve_effects(effects, [lone])["violated_invariants"] == ["I1 Pod hr/tool", "I3 Pod hr/tool"]
+    lone["status"]["phase"] = "Succeeded"
+    assert solve_effects(effects, [lone])["z3_result"] == "unsat"
+
+
+def test_deleting_the_volume_behind_a_claim_in_use_is_sat():
+    spec = {"volumes": [{"persistentVolumeClaim": {"claimName": "geo-pvc"}}]}
+    volume = {"kind": "PersistentVolume", "metadata": meta("pv-1", namespace=""), "spec": {}}
+    effects = [{"object": "PersistentVolume /pv-1", "action": "deleted"}]
+    assert solve_effects(effects, [pod(spec=spec), volume])["z3_result"] == "unsat"  # not bound to a claim
+    volume["spec"]["claimRef"] = {"namespace": "hr", "name": "geo-pvc"}
+    result = solve_effects(effects, [pod(spec=spec), volume])
+    assert result["violated_invariants"] == ["I4 PersistentVolume /pv-1"]

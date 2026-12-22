@@ -14,7 +14,7 @@ kubectl's own grammar picks the way, not code for each command:
    the copy's version.
 4. Anything else, and a dry-run that fails or shows no change: run the command for real on the
    copy, compare the copy's whole state before and after, then put the copy back.
-Then three delete rules add what the real cluster's controllers would delete (add_deletions).
+Then four delete rules add what the real cluster's controllers would delete (add_deletions).
 
 A refusal (the command fails on the copy) counts as "no change" only when the real cluster would
 refuse in the same way (check_refusals). Otherwise CannotTell is raised, and M3 blocks the command.
@@ -22,6 +22,7 @@ refuse in the same way (check_refusals). Otherwise CannotTell is raised, and M3 
 
 import json
 import subprocess
+from copy import deepcopy
 
 from argus.safety.command import kubectl_ast, prefilter
 from argus.safety.command.kubectl_grammar import COMMANDS
@@ -269,10 +270,11 @@ def kind_of(copy, url):
 
 
 def add_deletions(found, state, orphan):
-    """The three delete rules. The copy runs no controllers, so it shows none of these by itself:
+    """The four delete rules. The copy runs no controllers, so it shows none of these by itself:
     1. an object only marked for deletion (it waits for a finalizer or a kubelet) counts as deleted;
     2. deleting a namespace deletes everything in it;
-    3. deleting an object deletes the objects it owns, and theirs, unless --cascade=orphan.
+    3. a pod goes when its node is deleted, or gets a NoExecute taint the pod doesn't tolerate;
+    4. deleting an object deletes the objects it owns, and theirs, unless --cascade=orphan.
     Changes `found` in place."""
     by_key = {}
     for effect in found:
@@ -289,6 +291,11 @@ def add_deletions(found, state, orphan):
         if namespace in namespaces:
             mark_deleted(found, by_key, key, "its namespace " + namespace + " is deleted")
 
+    for effect in list(found):
+        if effect["object"].startswith("Node /") and effect["action"] != "created":
+            for key, because in pods_leaving(effect, state):
+                mark_deleted(found, by_key, key, because)
+
     if orphan:
         return
     added = True
@@ -301,6 +308,75 @@ def add_deletions(found, state, orphan):
             if owner != "":
                 mark_deleted(found, by_key, key, "its owner " + owner + " is deleted")
                 added = True
+
+
+def pods_leaving(effect, state):
+    """(key, why) of each pod that goes because its node is deleted or tainted.
+
+    A deleted node's DaemonSet pods are left out: without the node there is nothing for them to run on.
+    """
+    node = effect["object"][len("Node /") :]
+    taints = []
+    if effect["action"] == "changed":
+        taints = new_no_execute_taints(state[effect["object"]], effect)
+    leaving = []
+    for key in state:
+        pod = state[key]
+        if pod["kind"] != "Pod" or pod["spec"].get("nodeName") != node:
+            continue
+        if effect["action"] == "deleted":
+            if not of_daemon_set(pod):
+                leaving.append((key, "its node " + node + " is deleted"))
+            continue
+        for taint in taints:
+            if not tolerates(pod, taint):
+                leaving.append((key, "it doesn't tolerate node " + node + "'s new taint " + taint["key"]))
+                break
+    return leaving
+
+
+def of_daemon_set(pod):
+    for ref in pod["metadata"].get("ownerReferences", []):
+        if ref["kind"] == "DaemonSet":
+            return True
+    return False
+
+
+def new_no_execute_taints(node, effect):
+    """The NoExecute taints the command adds to a node. Kubernetes evicts the pods that don't
+    tolerate one (Kubernetes docs, "Taints and Tolerations")."""
+    before = node["spec"].get("taints", [])
+    after = deepcopy(before)
+    for change in effect["changes"]:
+        field = change["field"]
+        if field == "spec.taints":
+            after = change["after"]
+        elif field.startswith("spec.taints["):  # e.g. spec.taints[0].value
+            number, name = field[len("spec.taints[") :].split("].")
+            after[int(number)][name] = change["after"]
+    if after == MISSING:
+        return []
+    added = []
+    for taint in after:
+        if taint["effect"] == "NoExecute" and taint not in before:
+            added.append(taint)
+    return added
+
+
+def tolerates(pod, taint):
+    """The pod may stay on a node with this taint. tolerationSeconds only delays the eviction, so
+    such a toleration doesn't count."""
+    for toleration in pod["spec"].get("tolerations", []):
+        if "tolerationSeconds" in toleration:
+            continue
+        if toleration.get("effect", "") not in ["", taint["effect"]]:
+            continue
+        if toleration.get("operator") == "Exists":
+            if toleration.get("key", "") in ["", taint["key"]]:
+                return True
+        elif toleration.get("key") == taint["key"] and toleration.get("value", "") == taint.get("value", ""):
+            return True
+    return False
 
 
 def marked_for_deletion(effect):

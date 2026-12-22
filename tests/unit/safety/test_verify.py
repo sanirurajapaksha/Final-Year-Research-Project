@@ -221,6 +221,19 @@ def test_a_copy_failure_blocks_and_the_next_command_gets_a_fresh_copy(fake_copy,
 # ---- steps 2-4: facts, Z3 and the decision ----
 
 
+def test_facts_it_cannot_read_block_at_the_facts_step(fake_copy, monkeypatch):
+    # A safe scale-up, but the snapshot's pod has no readable status.
+    app = geo_app()
+    app["objects"][2]["status"] = None
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(3)))
+    verdict = verify("kubectl scale deployment geo --replicas=3 -n hr", app, copy_bin="/bin-dir")
+    assert verdict.decision == "BLOCK"
+    assert verdict.stage == "facts"
+    assert "could not read the facts" in verdict.reason
+    assert verdict.z3_result is None
+    assert verdict.effects == replicas_change(3)
+
+
 def test_scaling_the_only_ready_pod_away_is_blocked_with_a_counterexample(fake_copy, monkeypatch):
     monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(0)))
     verdict = verify(SCALE, geo_app(), copy_bin="/bin-dir")

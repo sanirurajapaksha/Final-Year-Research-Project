@@ -4,7 +4,7 @@
 
 **What it does:** checks one write command against the cluster state before the command runs, and answers APPROVE or BLOCK. A BLOCK carries the reason and, when Z3 finds one, a counterexample.
 
-**Status (21/12/2026): the whole check is wired up.** Built and tested: the pre-filter, kubectl's grammar and syntax tree (`command/`), the effects on a throwaway copy (`effects/`), rules I1–I4 with Z3 (`solver/`), `verify.py`, the command line and `gate.check`. Still empty (`raise NotImplementedError`): the older `extractor.py`, `formulation.py` and parts of `evaluate.py`. The PP1 version is on `main`.
+**Status (22/12/2026): the whole check is wired up.** Built and tested: the pre-filter, kubectl's grammar and syntax tree (`command/`), the effects on a throwaway copy (`effects/`), rules I1–I5 with Z3 (`solver/`), `verify.py`, the command line and `gate.check`. Still empty (`raise NotImplementedError`): the older `extractor.py`, `formulation.py` and parts of `evaluate.py`. The PP1 version is on `main`.
 
 ## Entry points
 - `verify.verify(command, snapshot, copy_bin) -> Verdict`: M3's own entry point, for one command. Plain inputs, so it works with any agent's commands and can be tested on its own.
@@ -48,8 +48,8 @@ safety/
 | 0 | `command/kubectl_ast.py` | Any kubectl command → a syntax tree, using that grammar. | built |
 | 0 | `command/parser.py` | The older per-verb layer: the command → what it changes. `effects/` replaces it; `verify.py` no longer calls it. | to retire |
 | 1 | `effects/cluster_copy.py` | The throwaway copy: a Kubernetes API server and etcd on 127.0.0.1, loaded from a read-only snapshot of the real cluster. | built |
-| 1 | `effects/effects.py` | What the command would change, worked out on the copy, plus the three delete rules. | built |
-| 2 | `solver/facts.py` | The effects list + the snapshot → the facts rules I1–I4 need, only for the objects the command touches. Plain Python. | built |
+| 1 | `effects/effects.py` | What the command would change, worked out on the copy, plus the four delete rules. | built |
+| 2 | `solver/facts.py` | The effects list + the snapshot → the facts rules I1–I5 need, only for the objects the command touches. Plain Python. | built |
 | 2 | `solver/compiler.py` | Those facts → the Z3 formula for this command (Facts ∧ T ∧ ¬I), then solve it. | built |
 | 2 | `solver/worker.py`, `solver/sandbox.py` | Run the compiler in a separate process with a time limit (plus CPU and memory caps on Linux). | kept |
 | — | `extractor.py` | The cluster state → facts (older step). It stays at the top because the demo imports `argus.safety.extractor`. | to rebuild |
@@ -65,12 +65,15 @@ safety/
 - The CPU and memory caps need Linux or macOS. On Windows only the time limit applies.
 
 ## The rules (for each object the command touches)
-- **I1** a workload (an object with `spec.replicas`) keeps at least its minimum replicas, and the count stays within 0..2^31−1.
+- **I1** a workload (an object with `spec.replicas`, a DaemonSet, or a running pod that nothing owns) keeps at least its minimum replicas, and the count stays within 0..2^31−1.
 - **I2** nothing in `kube-system`, `kube-public` or `kube-node-lease` changes.
-- **I3** while pods go down (a rollout, deleted pods), a workload keeps at least its minimum ready pods.
-- **I4** a ConfigMap, Secret, PVC or ServiceAccount that a running pod uses isn't deleted.
+- **I3** while pods go down (a rollout, deleted pods, a deleted node, a new NoExecute taint), a workload keeps at least its minimum ready pods.
+- **I4** a ConfigMap, Secret, PVC or ServiceAccount that a running pod uses isn't deleted, nor the PersistentVolume behind such a PVC.
+- **I5** a Service that selects a ready pod still selects one afterwards; the same for running pods. Checked when the command deletes the Service, or changes its selector or its pods' labels.
 - Minimum: the one PodDisruptionBudget's `minAvailable`; with no PDB, 1 if the workload runs pods, else 0.
 - A rule already broken before the command still passes if the command doesn't make it worse.
+- A BLOCK names every rule the command can break, each with its own counterexample.
+- Not covered: whether content is right (a ConfigMap's text, a Service pointed at another app or at a wrong port).
 
 ## Sandbox settings
 Environment variables, see `.env.example` (the copy's `ARGUS_M3_COPY_BIN` and `ARGUS_M3_COPY_WORK` are described above; they aren't in `.env.example` yet, which is shared):

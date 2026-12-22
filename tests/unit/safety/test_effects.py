@@ -364,6 +364,85 @@ def test_deleting_a_namespace_deletes_everything_in_it():
     ]
 
 
+def pod_on(node, name, owner=("ReplicaSet", "geo-1"), tolerations=None):
+    result = obj("Pod", name, owner=owner)
+    result["spec"] = {"nodeName": node, "tolerations": tolerations or []}
+    return result
+
+
+def deleted_names(found):
+    names = []
+    for effect in found:
+        if effect["action"] == "deleted":
+            names.append(effect["object"])
+    return names
+
+
+def test_a_deleted_node_takes_its_pods_but_not_its_daemon_set_pods():
+    state = state_of(
+        obj("Node", "worker", namespace=""),
+        pod_on("worker", "geo-1-a"),
+        pod_on("worker", "agent-1", owner=("DaemonSet", "agent")),
+        pod_on("other", "geo-1-b"),
+    )
+    found = [{"object": "Node /worker", "action": "deleted"}]
+    add_deletions(found, state, orphan=False)
+    assert deleted_names(found) == ["Node /worker", "Pod hr/geo-1-a"]
+    assert found[1]["because"] == "its node worker is deleted"
+
+
+def taint_effect(field, before, after):
+    return {
+        "object": "Node /worker",
+        "action": "changed",
+        "changes": [{"field": field, "before": before, "after": after}],
+    }
+
+
+NO_EXECUTE = {"key": "maintenance", "value": "true", "effect": "NoExecute"}
+
+
+def test_a_no_execute_taint_takes_the_pods_that_dont_tolerate_it():
+    state = state_of(
+        obj("Node", "worker", namespace=""),
+        pod_on("worker", "plain"),
+        pod_on("worker", "all", tolerations=[{"operator": "Exists"}]),
+        pod_on("worker", "same", tolerations=[NO_EXECUTE]),
+        pod_on("worker", "value", tolerations=[{"key": "maintenance", "value": "false"}]),
+        pod_on("worker", "other", tolerations=[{"key": "x", "operator": "Exists"}]),
+        pod_on("worker", "later", tolerations=[{"operator": "Exists", "tolerationSeconds": 300}]),
+    )
+    found = [taint_effect("spec.taints", "(none)", [NO_EXECUTE])]
+    add_deletions(found, state, orphan=False)
+    assert deleted_names(found) == ["Pod hr/plain", "Pod hr/value", "Pod hr/other", "Pod hr/later"]
+    assert found[1]["because"] == "it doesn't tolerate node worker's new taint maintenance"
+
+
+def test_other_taints_and_node_changes_take_no_pod():
+    node = obj("Node", "worker", namespace="")
+    node["spec"]["taints"] = [NO_EXECUTE]
+    state = state_of(node, pod_on("worker", "plain"))
+    no_schedule = {"key": "a", "effect": "NoSchedule"}
+    for effect in [
+        taint_effect("spec.unschedulable", "(none)", True),
+        taint_effect("spec.taints", [NO_EXECUTE], [no_schedule, NO_EXECUTE]),  # NO_EXECUTE isn't new
+        taint_effect("spec.taints", [NO_EXECUTE], "(none)"),
+    ]:
+        found = [effect]
+        add_deletions(found, state, orphan=False)
+        assert deleted_names(found) == []
+
+
+def test_a_changed_taint_counts_as_new():
+    node = obj("Node", "worker", namespace="")
+    node["spec"]["taints"] = [{"key": "a", "effect": "NoSchedule"}]
+    state = state_of(node, pod_on("worker", "plain"))
+    found = [taint_effect("spec.taints[0].effect", "NoSchedule", "NoExecute")]
+    add_deletions(found, state, orphan=False)
+    assert deleted_names(found) == ["Pod hr/plain"]
+    assert node["spec"]["taints"][0]["effect"] == "NoSchedule"  # the state itself is not changed
+
+
 def test_an_object_only_marked_for_deletion_counts_as_deleted():
     found = [
         {
