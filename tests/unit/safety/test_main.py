@@ -22,7 +22,9 @@ class FakeVerifier:
 
     made = []
 
-    def __init__(self, snapshot, copy_bin, work_dir, namespace, timeout_s, memory_mb):
+    def __init__(self, snapshot, copy_bin, work_dir, namespace, timeout_s, memory_mb, rules):
+        self.snapshot = snapshot
+        self.rules = rules
         self.namespace = namespace
         self.copy_bin = copy_bin
         self.checked = []
@@ -72,6 +74,7 @@ def fake_verifier(monkeypatch):
     FakeVerifier.made = []
     monkeypatch.setattr(cli, "Verifier", FakeVerifier)
     monkeypatch.setenv("ARGUS_M3_COPY_BIN", "/bin-dir")
+    monkeypatch.delenv("ARGUS_M3_RULES", raising=False)
     return FakeVerifier
 
 
@@ -230,3 +233,21 @@ def test_a_saved_snapshot_is_never_overwritten(tmp_path, fake_verifier, fake_clu
     assert cli.main(["--context", "kind-kind", "--save-snapshot", str(saved), "kubectl get pods"]) == 2
     assert saved.read_text(encoding="utf-8") == "kept"
     assert fake_cluster == []
+
+
+def test_the_rules_file_is_used_and_its_rules_are_listed(tmp_path, fake_verifier, capsys):
+    path = tmp_path / "rules.toml"
+    path.write_text('rules_off = ["I5"]', encoding="utf-8")
+    cli.main(
+        ["--snapshot", snapshot_file(tmp_path), "--rules", str(path), "kubectl scale deploy geo --replicas=3"]
+    )
+    assert fake_verifier.made[0].rules.rules_off == ["I5"]
+    assert "I5 OFF" in capsys.readouterr().err
+
+
+def test_a_wrong_rules_file_ends_with_exit_code_2(tmp_path, fake_verifier, capsys):
+    path = tmp_path / "rules.toml"
+    path.write_text("rules_of = []", encoding="utf-8")
+    assert cli.main(["--snapshot", snapshot_file(tmp_path), "--rules", str(path)]) == 2
+    assert "unknown setting" in capsys.readouterr().err
+    assert fake_verifier.made == []

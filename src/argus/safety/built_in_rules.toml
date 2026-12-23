@@ -1,0 +1,49 @@
+# M3's built-in rules. Users add their own rules in this same format, in their policies folder.
+#
+#   about           what the rule says, in words
+#   for_each        what it is about: a "changed object", "deleted object", "workload" or "service"
+#   must_hold       the condition. Only fact names, whole numbers, >= > <= < == !=, and, or, not, ( )
+#   already_broken  optional: when the rule was broken before the command; M3 then says so
+#
+# The facts are the functions in solver/facts.py; the README lists them with their meaning.
+#
+# "or replicas_after >= replicas_before" means "or not worse than before". So a command that repairs a
+# broken workload a little is approved, and one that makes it worse is blocked.
+
+[I1]
+about = "a workload keeps its minimum number of pods"
+for_each = "workload"
+# 2147483647 is the largest replica count Kubernetes can store.
+must_hold = """
+0 <= replicas_after <= 2147483647
+and (
+    (replicas_after >= minimum and replicas_after >= autoscaler_minimum)
+    or replicas_after >= replicas_before
+)
+"""
+already_broken = "replicas_before < minimum or replicas_before < autoscaler_minimum"
+
+[I2]
+about = "nothing in a protected namespace changes"
+for_each = "changed object"
+must_hold = "not in_protected_namespace"
+
+[I3]
+about = "a workload keeps its minimum of ready pods while pods go down"
+for_each = "workload"
+must_hold = "ready_during >= minimum or ready_during >= ready_before"
+already_broken = "ready_before < minimum"
+
+[I4]
+about = "nothing a running pod uses is deleted"
+for_each = "deleted object"
+must_hold = "not used_by_running_pod"
+
+[I5]
+about = "a Service still has a pod to send traffic to"
+for_each = "service"
+must_hold = """
+(selected_ready_after >= 1 or selected_ready_after >= selected_ready_before)
+and (selected_running_after >= 1 or selected_running_after >= selected_running_before)
+"""
+already_broken = "selected_ready_before == 0"

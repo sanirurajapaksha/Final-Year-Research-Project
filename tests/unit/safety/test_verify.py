@@ -11,6 +11,8 @@ from argus.safety import verify as verify_module
 from argus.safety.command.kubectl_ast import ParseError
 from argus.safety.effects.cluster_copy import CopyError
 from argus.safety.effects.effects import CannotTell
+from argus.safety.effects.user_rules import UserRuleBroken
+from argus.safety.rules import Rules, read_rules
 from argus.safety.solver.sandbox import SandboxOutcome
 from argus.safety.verify import Verifier, decision_for, mark_unread_kinds, reason_for, redacted, verify
 
@@ -403,3 +405,49 @@ def test_kinds_the_snapshot_could_not_read_are_marked_incomplete():
     }
     mark_unread_kinds(copy, {"deployments.apps": "forbidden", "secrets": "forbidden"})
     assert copy.incomplete_kinds == {"Deployment", "Secret"}
+
+
+# ---- the user's rules ----
+
+
+def test_a_users_own_rule_in_m3s_format_is_checked_by_z3(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(2)))
+    text = '[three-pods]\nabout = "at least 3 pods"\nfor_each = "workload"\nmust_hold = "replicas_after >= 3"'
+    rules = Rules()
+    rules.checks.update(read_rules(text, "ours.toml"))
+    command = "kubectl scale deployment geo --replicas=2 -n hr"
+    assert verify(command, geo_app(), copy_bin="/bin-dir").decision == "APPROVE"
+    verdict = verify(command, geo_app(), copy_bin="/bin-dir", rules=rules)
+    assert verdict.decision == "BLOCK"
+    assert verdict.z3_result == "sat"
+    assert verdict.stage == "solver"
+    assert verdict.violated_invariants == ["three-pods Deployment hr/geo"]
+    assert verdict.counterexample["three-pods Deployment hr/geo"]["replicas after"] == 2
+
+
+def test_a_command_that_breaks_a_users_rule_is_blocked_and_the_rule_is_named(fake_copy, monkeypatch):
+    broken = UserRuleBroken(["keep-claims"], "keep-claims: claims are never deleted")
+    monkeypatch.setattr(verify_module, "effects", effects_raising(broken))
+    verdict = verify("kubectl delete pvc data -n hr", EMPTY, copy_bin="/bin-dir")
+    assert verdict.decision == "BLOCK"
+    assert verdict.stage == "effects"
+    assert verdict.reason == "breaks a user's rule: keep-claims: claims are never deleted"
+    assert verdict.violated_invariants == ["user rule keep-claims"]
+    assert verdict.z3_result is None
+
+
+def test_the_users_policies_are_added_to_every_new_copy(fake_copy, monkeypatch):
+    added = []
+    monkeypatch.setattr(verify_module, "add_user_rules", lambda copy, policies: added.append(policies))
+    monkeypatch.setattr(verify_module, "effects", effects_returning([]))
+    verify(SCALE, EMPTY, copy_bin="/bin-dir", rules=Rules(policies={"a.yaml": "text"}))
+    assert added == [{"a.yaml": "text"}]
+    verify(SCALE, EMPTY, copy_bin="/bin-dir")
+    assert len(added) == 1
+
+
+def test_a_switched_off_rule_is_named_in_the_reason(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(0)))
+    verdict = verify(SCALE, geo_app(), copy_bin="/bin-dir", rules=Rules(rules_off=["I1"]))
+    assert verdict.decision == "APPROVE"
+    assert "switched off in the rules file: I1" in verdict.reason

@@ -2,25 +2,22 @@ import os
 
 import pytest
 
+from argus.safety.rules import Rules
 from argus.safety.solver import sandbox
 
+FACTS = {
+    "replicas_before": 3,
+    "replicas_after": 1,
+    "minimum": 2,
+    "autoscaler_minimum": 0,
+    "ready_before": 3,
+    "ready_deleted": 0,
+    "max_unavailable": 0,
+    "ready_during": 3,
+}
 REQUEST = {
-    "touched": [{"object": "Deployment hr/geo", "protected": False}],
-    "used": [],
-    "services": [],
-    "workloads": [
-        {
-            "object": "Deployment hr/geo",
-            "replicas_before": 3,
-            "replicas_after": 1,
-            "min_replicas": 2,
-            "autoscaler_min": 0,
-            "ready_before": 3,
-            "ready_deleted": 0,
-            "template_changed": False,
-            "max_unavailable": 1,
-        }
-    ],
+    "cases": [{"object": "Deployment hr/geo", "for_each": "workload", "facts": FACTS, "notes": {}}],
+    "rules": Rules().in_use(),
     "timeout_ms": 2000,
 }
 

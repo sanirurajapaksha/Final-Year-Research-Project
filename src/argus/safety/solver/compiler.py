@@ -1,7 +1,7 @@
 """Step 2b: the Logic Compiler. Builds the Z3 formula for one command and solves it.
 
 It runs only inside the sandboxed worker (worker.py), so a solver hang or crash can't take the
-caller down. The formula is built from data (facts.request_for), never from generated code.
+caller down. The formula is built from data (request.request_for), never from generated code.
 
 The question Z3 is asked:
 
@@ -9,8 +9,9 @@ The question Z3 is asked:
 
     Facts(S0)  what the snapshot says before the command. A missing fact is left open,
                so Z3 may pick the value that breaks a rule (fail-safe).
-    T          what command A changes, from the effects list.
-    I          the rules, one copy for each object the command touches (I1-I5).
+    T          what command A leaves: the facts whose name ends in _after or _during.
+    I          the rules (built_in_rules.toml and the user's own), one copy for each object they
+               are about.
 
     sat      some end state breaks a rule; Z3's model is the counterexample    -> BLOCK
     unsat    no end state breaks an encoded rule                               -> APPROVE
@@ -21,21 +22,8 @@ assuming I(S0) would then make every command look safe. Rules already broken bef
 are reported separately. Facts and T are checked for consistency first: if they contradict each
 other, the main check is unsat for the wrong reason, so that case is an error (BLOCK).
 
-"Not worse" (decided 18/12): a counting rule (I1, I3, I5) also holds when the command leaves that
-number no lower than before. So a partial repair of an already broken workload is approved, and
-anything that makes it worse is blocked.
-
-The rules, for a touched object o:
-    I1  0 <= replicas_after <= 2^31-1  and
-        (replicas_after >= min and replicas_after >= autoscaler_min  or  replicas_after >= replicas_before)
-    I2  in_protected_namespace(o)  ->  not changed(o)
-    I3  ready_during >= min  or  ready_during >= ready_before,
-        where ready_during = ready_before - ready_deleted - pods_down,
-        and pods_down is anything from 0 to max_unavailable during a rollout (0 otherwise)
-    I4  used_by_a_running_pod(o)  ->  exists_after(o)
-    I5  a Service still has a pod to send traffic to:
-        (ready_after >= 1    or  ready_after >= ready_before)  and
-        (running_after >= 1  or  running_after >= running_before)
+This file knows no rule by name. A rule is a tree of its condition (condition.py), e.g.
+    ["or", [">=", "ready_during", "minimum"], [">=", "ready_during", "ready_before"]]
 """
 
 import time
@@ -53,19 +41,19 @@ class EncodingError(ValueError):
 def solve(request: dict[str, Any]) -> dict[str, Any]:
     """Build the formula for one request and solve it. Returns a JSON-serialisable result.
 
-    request = {"touched": [...], "used": [...], "workloads": [...], "services": [...], "timeout_ms": int}
-    (the shape facts.request_for returns).
+    request = {"cases": [{"object": "Deployment hr/geo", "for_each": "workload",
+                          "facts": {"replicas_before": 3, ...}, "notes": {...}}, ...],
+               "rules": [{"name": "I1", "for_each": "workload", "must_hold": [...],
+                          "already_broken": [...] or None}, ...],
+               "timeout_ms": int}          (the shape request.request_for returns)
     """
     timeout_ms = _fact(request.get("timeout_ms", 5000), "timeout_ms")
-    parts = {"facts": [], "change": [], "rules": {}, "shown": {}, "missing": [], "already_broken": []}
-    for item in request["touched"]:
-        _protected_rule(item, parts)
-    for item in request["used"]:
-        _in_use_rule(item, parts)
-    for item in request["workloads"]:
-        _workload_rules(item, parts)
-    for item in request["services"]:
-        _service_rule(item, parts)
+    parts = {"facts": [], "change": [], "rules": {}, "broken_before": {}, "shown": {}, "missing": []}
+    for case in request["cases"]:
+        variables = _add_facts(case, parts)
+        for rule in request["rules"]:
+            if rule["for_each"] == case["for_each"]:
+                _add_rule(rule, case, variables, parts)
 
     formula = _formula(parts)
     checked = list(parts["rules"])
@@ -73,149 +61,109 @@ def solve(request: dict[str, Any]) -> dict[str, Any]:
     answer, model, error = _check(parts, timeout_ms)
     if error is not None:
         return _result(None, started, parts, checked, error=error, formula=formula)
+    already_broken = _already_broken(parts, timeout_ms)
+    counterexample = None
     if answer == z3.sat:
         counterexample = _broken_rules(parts, model, timeout_ms)
-        return _result("sat", started, parts, checked, list(counterexample), counterexample, formula=formula)
-    return _result(str(answer), started, parts, checked, formula=formula)
+    return _result(str(answer), started, parts, checked, counterexample, already_broken, formula=formula)
 
 
-# ---- the rules: one function for each kind of rule, used for every object it covers ----
+# ---- the facts and the rules ----
 
 
-def _protected_rule(item: dict[str, Any], parts: dict[str, Any]) -> None:
-    """I2 for one touched object: nothing in a protected namespace changes."""
-    key = item["object"]
-    protected = z3.Bool(key + ": in a protected namespace")
-    changed = z3.Bool(key + ": changed")
-    parts["facts"].append(protected == _bool_fact(item, "protected"))
-    parts["change"].append(changed)  # the effects list says it is created, changed or deleted
-    name = "I2 " + key
-    parts["rules"][name] = z3.Implies(protected, z3.Not(changed))
-    parts["shown"][name] = {"in a protected namespace": protected, "changed": changed}
+def _add_facts(case: dict[str, Any], parts: dict[str, Any]) -> dict[str, z3.ExprRef]:
+    """Make one Z3 variable for each fact of one object, and pin it to the fact's answer."""
+    variables = {}
+    for name, answer in case["facts"].items():
+        full_name = case["object"] + ": " + name
+        about_after = name.endswith("_after") or name.endswith("_during")
+        pins = parts["facts"]
+        if about_after:
+            pins = parts["change"]
+
+        if isinstance(answer, bool):
+            variables[name] = z3.Bool(full_name)
+            pins.append(variables[name] == answer)
+            continue
+        number = z3.Int(full_name)
+        variables[name] = number
+        # The snapshot's numbers are within Kubernetes' range. A number the command leaves may be any
+        # integer, so that a rule can catch a bad one.
+        if not about_after:
+            pins.append(number >= 0)
+            pins.append(number <= INT32_MAX)
+        if answer is None:
+            parts["missing"].append(full_name)  # left open: Z3 may take the worst value
+        elif isinstance(answer, dict):
+            pins.append(number >= _whole_number(answer["from"], name))
+            pins.append(number <= _whole_number(answer["to"], name))
+        elif about_after:
+            pins.append(number == _whole_number(answer, name))
+        else:
+            pins.append(number == _fact(answer, name))
+    return variables
 
 
-def _in_use_rule(item: dict[str, Any], parts: dict[str, Any]) -> None:
-    """I4 for one deleted ConfigMap, Secret, PVC, PersistentVolume or ServiceAccount: no running pod
-    uses it."""
-    key = item["object"]
-    used_by = item["used_by"]
-    if not isinstance(used_by, list):
-        raise EncodingError(f"used_by of {key!r} must be a list, got {used_by!r}")
-    in_use = z3.Bool(key + ": used by a running pod")
-    exists_after = z3.Bool(key + ": exists after")
-    parts["facts"].append(in_use == (len(used_by) > 0))
-    parts["change"].append(z3.Not(exists_after))  # the command deletes it
-    name = "I4 " + key
-    parts["rules"][name] = z3.Implies(in_use, exists_after)
-    parts["shown"][name] = {"used by a running pod": in_use, "exists after": exists_after, "used by": used_by}
+def _add_rule(rule: dict[str, Any], case: dict[str, Any], variables: dict, parts: dict[str, Any]) -> None:
+    """Add one rule for one object, named e.g. "I1 Deployment hr/geo"."""
+    name = rule["name"] + " " + case["object"]
+    parts["rules"][name] = _condition(rule["must_hold"], variables)
+    if rule["already_broken"] is not None:
+        parts["broken_before"][name] = _condition(rule["already_broken"], variables)
+    # A counterexample shows the facts the rule uses, and the notes that explain them.
+    used = _facts_in(rule["must_hold"])
+    shown = {}
+    for fact, variable in variables.items():
+        if fact in used:
+            shown[fact.replace("_", " ")] = variable
+    for note, text in case["notes"].items():
+        shown[note.replace("_", " ")] = text
+    parts["shown"][name] = shown
 
 
-def _workload_rules(item: dict[str, Any], parts: dict[str, Any]) -> None:
-    """I1 and I3 for one touched workload."""
-    key = item["object"]
-    replicas_before = z3.Int(key + ": replicas_before")
-    replicas_after = z3.Int(key + ": replicas_after")
-    minimum = z3.Int(key + ": min_replicas")
-    autoscaler_min = z3.Int(key + ": autoscaler_min")
-    ready_before = z3.Int(key + ": ready_before")
-    ready_deleted = z3.Int(key + ": ready_deleted")
-    pods_down = z3.Int(key + ": pods_down")
-
-    # Facts(S0): values from the snapshot, each within Kubernetes' range; a missing one stays free.
-    _pin(parts, key, item, "replicas_before", replicas_before)
-    _pin(parts, key, item, "min_replicas", minimum)
-    _pin(parts, key, item, "autoscaler_min", autoscaler_min)
-    _pin(parts, key, item, "ready_before", ready_before)
-    _pin(parts, key, item, "ready_deleted", ready_deleted)
-
-    # T: the new replica count (any integer, so I1's range check can catch a bad one; unknown -> free).
-    after = item.get("replicas_after")
-    if after is None:
-        parts["missing"].append(key + ": replicas_after")
-    else:
-        parts["change"].append(replicas_after == _whole_number(after, "replicas_after"))
-    # T: a rollout takes 0 to max_unavailable ready pods down at a time; otherwise none.
-    if _bool_fact(item, "template_changed"):
-        max_unavailable = z3.Int(key + ": max_unavailable")
-        _pin(parts, key, item, "max_unavailable", max_unavailable)
-        parts["change"].append(pods_down >= 0)
-        parts["change"].append(pods_down <= max_unavailable)
-        parts["change"].append(pods_down <= ready_before - ready_deleted)
-    else:
-        parts["change"].append(pods_down == 0)
-
-    ready_during = ready_before - ready_deleted - pods_down
-    in_range = z3.And(replicas_after >= 0, replicas_after <= INT32_MAX)
-    i1 = "I1 " + key
-    i3 = "I3 " + key
-    enough = z3.And(replicas_after >= minimum, replicas_after >= autoscaler_min)
-    parts["rules"][i1] = z3.And(in_range, z3.Or(enough, replicas_after >= replicas_before))
-    parts["rules"][i3] = z3.Or(ready_during >= minimum, ready_during >= ready_before)
-    parts["shown"][i1] = {
-        "replicas before": replicas_before,
-        "replicas after": replicas_after,
-        "minimum": minimum,
-        "minimum from": item.get("min_from", ""),
-        "autoscaler minimum": autoscaler_min,
-    }
-    parts["shown"][i3] = {
-        "ready pods before": ready_before,
-        "ready pods deleted": ready_deleted,
-        "pods down during the rollout": pods_down,
-        "ready pods during": ready_during,
-        "minimum": minimum,
-        "minimum from": item.get("min_from", ""),
-    }
-
-    # Rules already broken before the command (reported, not assumed away).
-    known_before = item.get("replicas_before")
-    known_minimum = item.get("min_replicas")
-    known_autoscaler_min = item.get("autoscaler_min")
-    known_ready = item.get("ready_before")
-    if known_before is not None:
-        below_minimum = known_minimum is not None and known_before < known_minimum
-        below_autoscaler = known_autoscaler_min is not None and known_before < known_autoscaler_min
-        if below_minimum or below_autoscaler:
-            parts["already_broken"].append(i1)
-    if known_minimum is not None and known_ready is not None and known_ready < known_minimum:
-        parts["already_broken"].append(i3)
+def _facts_in(tree: Any) -> list[str]:
+    """The fact names in a condition's tree."""
+    if isinstance(tree, int):
+        return []
+    if isinstance(tree, str):
+        return [tree]
+    names = []
+    for part in tree[1:]:  # tree[0] is the word: and, or, not, >=, ...
+        names.extend(_facts_in(part))
+    return names
 
 
-def _service_rule(item: dict[str, Any], parts: dict[str, Any]) -> None:
-    """I5 for one Service: it still selects a ready pod and a running pod, unless it had none."""
-    key = item["object"]
-    ready_before = z3.Int(key + ": ready_before")
-    running_before = z3.Int(key + ": running_before")
-    ready_after = z3.Int(key + ": ready_after")
-    running_after = z3.Int(key + ": running_after")
-    _pin(parts, key, item, "ready_before", ready_before)
-    _pin(parts, key, item, "running_before", running_before)
-    parts["change"].append(ready_after == _fact(item["ready_after"], "ready_after"))
-    parts["change"].append(running_after == _fact(item["running_after"], "running_after"))
-    name = "I5 " + key
-    parts["rules"][name] = z3.And(
-        z3.Or(ready_after >= 1, ready_after >= ready_before),
-        z3.Or(running_after >= 1, running_after >= running_before),
-    )
-    parts["shown"][name] = {
-        "ready pods selected before": ready_before,
-        "ready pods selected after": ready_after,
-        "running pods selected before": running_before,
-        "running pods selected after": running_after,
-    }
-    if item.get("ready_before") == 0:
-        parts["already_broken"].append(name)
-
-
-def _pin(parts: dict[str, Any], key: str, item: dict[str, Any], field: str, variable: z3.ArithRef) -> None:
-    """Add a snapshot fact: the variable is within 0..INT32_MAX, and equals the value if it is known."""
-    parts["facts"].append(variable >= 0)
-    parts["facts"].append(variable <= INT32_MAX)
-    value = item.get(field)
-    if value is None:
-        parts["missing"].append(key + ": " + field)
-        return
-    parts["facts"].append(variable == _fact(value, field))
+def _condition(tree: Any, variables: dict[str, z3.ExprRef]) -> Any:
+    """A condition's tree -> its Z3 formula: a number, a fact's name, or [word, part, part, ...]."""
+    if isinstance(tree, int):
+        return tree
+    if isinstance(tree, str):
+        return variables[tree]
+    word = tree[0]
+    sides = []
+    for part in tree[1:]:
+        sides.append(_condition(part, variables))
+    if word == "and":
+        return z3.And(*sides)
+    if word == "or":
+        return z3.Or(*sides)
+    if word == "not":
+        return z3.Not(sides[0])
+    if z3.is_bool(sides[0]) or z3.is_bool(sides[1]):
+        raise EncodingError(f"only numbers can be compared: {tree!r}")
+    if word == ">=":
+        return sides[0] >= sides[1]
+    if word == ">":
+        return sides[0] > sides[1]
+    if word == "<=":
+        return sides[0] <= sides[1]
+    if word == "<":
+        return sides[0] < sides[1]
+    if word == "==":
+        return sides[0] == sides[1]
+    if word == "!=":
+        return sides[0] != sides[1]
+    raise EncodingError(f"unknown word in a rule: {word!r}")
 
 
 # ---- checking the values in the request ----
@@ -232,13 +180,6 @@ def _fact(value: Any, name: str) -> int:
 def _whole_number(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise EncodingError(f"{name} must be an integer, got {value!r}")
-    return value
-
-
-def _bool_fact(item: dict[str, Any], name: str) -> bool:
-    value = item.get(name)
-    if not isinstance(value, bool):
-        raise EncodingError(f"{name} must be true or false, got {value!r}")
     return value
 
 
@@ -273,6 +214,22 @@ def _check(
     if answer == z3.sat:
         return answer, solver.model(), None
     return answer, None, None
+
+
+def _already_broken(parts: dict[str, Any], timeout_ms: int) -> list[str]:
+    """The rules that were surely broken before the command: reported, not assumed away. Surely means
+    that no value of a missing fact makes the rule's already_broken condition false."""
+    solver = z3.Solver()
+    solver.set("timeout", timeout_ms)
+    solver.add(*parts["facts"], *parts["change"])
+    names = []
+    for name, condition in parts["broken_before"].items():
+        solver.push()
+        solver.add(z3.Not(condition))
+        if solver.check() == z3.unsat:
+            names.append(name)
+        solver.pop()
+    return names
 
 
 def _broken_rules(parts: dict[str, Any], model: z3.ModelRef, timeout_ms: int) -> dict[str, Any]:
@@ -340,8 +297,8 @@ def _result(
     started: float,
     parts: dict[str, Any],
     checked: list[str],
-    violated: list[str] | None = None,
     counterexample: dict[str, Any] | None = None,
+    already_broken: list[str] | None = None,
     error: str | None = None,
     formula: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -351,9 +308,9 @@ def _result(
     return {
         "z3_result": z3_result,
         "checked_invariants": checked,
-        "violated_invariants": violated or [],
+        "violated_invariants": list(counterexample or {}),
         "counterexample": counterexample,
-        "pre_state_violations": parts["already_broken"],
+        "pre_state_violations": already_broken or [],
         "missing_facts": parts["missing"],
         "solver_ms": (time.perf_counter() - started) * 1000.0,
         "error": error,

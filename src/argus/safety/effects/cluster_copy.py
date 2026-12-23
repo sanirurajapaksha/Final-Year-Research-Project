@@ -72,7 +72,11 @@ SECRET_FIELDS = (
     r'{.metadata.annotations.kubernetes\.io/service-account\.name}{"\n"}{end}'
 )
 
+# The copy's two admin users. Commands run as m3-copy. M3's own writes (loading the copy, putting it
+# back) go as LOADER, so the user's rules can leave them alone (user_rules.py).
 TOKEN = "m3-copy-token"
+LOADER = "m3-loader"
+LOADER_TOKEN = "m3-loader-token"
 
 # kube-apiserver closes a connection that was idle for a while, so an older one is not used again.
 IDLE_LIMIT_S = 30
@@ -96,6 +100,23 @@ def clean(obj):
         meta.pop(field, None)
     result.pop("status", None)
     return result
+
+
+def json_objects(text):
+    """Every object in kubectl's -o json output: one object, a List, or several objects in a row."""
+    decoder = json.JSONDecoder()
+    objects = []
+    text = text.strip()
+    position = 0
+    while position < len(text):
+        obj, position = decoder.raw_decode(text, position)
+        if obj.get("kind") == "List":
+            objects.extend(obj.get("items", []))
+        else:
+            objects.append(obj)
+        while position < len(text) and text[position].isspace():
+            position += 1
+    return objects
 
 
 def owner_keys(obj):
@@ -288,6 +309,8 @@ class ClusterCopy:
         self.api_paths = {}
         # Kinds the copy doesn't hold completely: a "not found" there proves nothing.
         self.incomplete_kinds = set()
+        # True once the user's own rules are on the copy (user_rules.add_user_rules).
+        self.user_rules = False
         # The copy serves a certificate it made itself, on 127.0.0.1, to this process only.
         self.tls = ssl.create_default_context()
         self.tls.check_hostname = False
@@ -320,13 +343,13 @@ class ClusterCopy:
             timeout=timeout_s,
         )
 
-    def api(self, method, path, body=None):
+    def api(self, method, path, body=None, token=LOADER_TOKEN):
         """One request to the copy's own API. Returns (HTTP status, answer as a dict).
         Much faster than one kubectl process per object (the first loader took 293 s that way)."""
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-        headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
         if self.connection is not None and time.monotonic() - self.last_used > IDLE_LIMIT_S:
             self.connection.close()
             self.connection = None
@@ -444,7 +467,7 @@ class ClusterCopy:
                 time.sleep(0.1)
 
     def _write_keys_and_kubeconfig(self):
-        """The service-account key pair, the copy's one admin token, and a kubeconfig for it."""
+        """The service-account key pair, the copy's two admin tokens, and a kubeconfig for commands."""
         key = self.work_dir + "/sa.key"
         subprocess.run(["openssl", "genrsa", "-out", key, "2048"], check=True, capture_output=True)
         subprocess.run(
@@ -454,6 +477,7 @@ class ClusterCopy:
         )
         with open(self.work_dir + "/tokens.csv", "w", encoding="utf-8") as f:
             f.write(TOKEN + ',m3-copy,1,"system:masters"\n')
+            f.write(LOADER_TOKEN + "," + LOADER + ',2,"system:masters"\n')
         lines = [
             "apiVersion: v1",
             "kind: Config",
