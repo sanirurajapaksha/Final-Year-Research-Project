@@ -1,8 +1,13 @@
-"""facts.request_for: the facts each rule needs, from the effects list and the snapshot (plan v5 step 2).
-The end-to-end tests feed the facts to compiler.solve, using effects M3 produced on 17/12."""
+"""The facts (facts.py), their helpers (lookups.py) and the solver request (request.py).
+The end-to-end tests feed the request to compiler.solve, using effects M3 produced on 17/12."""
 
-from argus.safety.solver import facts
+import pytest
+
+from argus.safety.effects.cluster_copy import key_of
+from argus.safety.rules import Rules
+from argus.safety.solver import facts, lookups
 from argus.safety.solver.compiler import solve
+from argus.safety.solver.request import request_for, touched_workloads
 
 
 def meta(name, namespace="hr", owner=None, labels=None):
@@ -57,8 +62,19 @@ def autoscaler(min_replicas=2, target="geo", name="geo-hpa"):
 def by_key(*objects):
     result = {}
     for obj in objects:
-        result[facts.key_of(obj)] = obj
+        result[key_of(obj)] = obj
     return result
+
+
+def case(key, objects=(), effects=(), rules=None):
+    """What a fact gets: one object, the snapshot and the command's effects."""
+    by_effect = {}
+    deleted = []
+    for effect in effects:
+        by_effect[effect["object"]] = effect
+        if effect["action"] == "deleted":
+            deleted.append(effect["object"])
+    return facts.Case(key, by_effect.get(key), by_key(*objects), by_effect, deleted, rules or Rules())
 
 
 def changed(key, field, before, after):
@@ -66,17 +82,50 @@ def changed(key, field, before, after):
     return {"object": key, "action": "changed", "changes": [change]}
 
 
+GEO = "Deployment hr/geo"
 GEO_APP = [deployment(), replica_set(), pod()]
+
+
+# ---- every fact has the same shape ----
+
+
+@pytest.mark.parametrize("for_each", list(facts.FACTS))
+def test_every_fact_says_what_it_means_and_has_its_own_name(for_each):
+    names = []
+    for functions in facts.FACTS.values():
+        for fact in functions:
+            names.append(fact.__name__)
+    for fact in facts.FACTS[for_each]:
+        assert fact.__doc__ and "\n" not in fact.__doc__  # one line: it is also in the README
+        assert names.count(fact.__name__) == 1
+    for name in facts.YES_NO:
+        assert name in names
+
+
+def test_every_fact_answers_a_number_a_range_true_or_false_or_none():
+    objects = GEO_APP + [service({"app": "geo"})]
+    effects = [{"object": key_of(obj), "action": "deleted"} for obj in objects]
+    seen = []
+    for item in request_for(effects, objects, 2000, Rules())["cases"]:
+        for name, answer in item["facts"].items():
+            seen.append(name)
+            if name in facts.YES_NO:
+                assert isinstance(answer, bool)
+            elif isinstance(answer, dict):
+                assert list(answer) == ["from", "to"]
+            else:
+                assert answer is None or type(answer) is int
+    assert "in_protected_namespace" in seen and "ready_during" in seen
 
 
 # ---- I2 ----
 
 
 def test_protected_namespaces_and_the_namespaces_themselves():
-    assert facts.in_protected_namespace("ConfigMap kube-system/coredns") is True
-    assert facts.in_protected_namespace("Namespace /kube-public") is True
-    assert facts.in_protected_namespace("Namespace /hr") is False
-    assert facts.in_protected_namespace("Node /kind-worker") is False
+    assert facts.in_protected_namespace(case("ConfigMap kube-system/coredns")) is True
+    assert facts.in_protected_namespace(case("Namespace /kube-public")) is True
+    assert facts.in_protected_namespace(case("Namespace /hr")) is False
+    assert facts.in_protected_namespace(case("Node /kind-worker")) is False
 
 
 # ---- I4 ----
@@ -99,7 +148,7 @@ def test_uses_reads_volumes_env_and_the_service_account():
             }
         ],
     }
-    found = facts.uses(pod(spec=spec))
+    found = lookups.uses(pod(spec=spec))
     for key in [
         "ServiceAccount hr/geo-sa",
         "Secret hr/registry",
@@ -114,7 +163,7 @@ def test_uses_reads_volumes_env_and_the_service_account():
 
 
 def test_a_pod_without_a_service_account_name_uses_default():
-    assert facts.uses(pod()) == ["ServiceAccount hr/default"]
+    assert lookups.uses(pod()) == ["ServiceAccount hr/default"]
 
 
 def test_users_skip_pods_that_are_deleted_finished_or_terminating():
@@ -123,8 +172,13 @@ def test_users_skip_pods_that_are_deleted_finished_or_terminating():
     terminating["metadata"]["deletionTimestamp"] = "2026-12-18T10:00:00Z"
     finished = pod("d", spec=spec, phase="Succeeded")
     objects = by_key(pod("a", spec=spec), pod("b", spec=spec), finished, terminating)
-    users = facts.users_of("PersistentVolumeClaim hr/data", objects, deleted=["Pod hr/b"])
+    users = lookups.users_of("PersistentVolumeClaim hr/data", objects, deleted=["Pod hr/b"])
     assert users == ["Pod hr/a"]
+
+
+def test_used_by_running_pod_is_false_for_kinds_pods_do_not_use_by_name():
+    assert facts.used_by_running_pod(case("Deployment hr/geo", GEO_APP)) is False
+    assert facts.used_by_running_pod(case("ServiceAccount hr/default", GEO_APP)) is True
 
 
 # ---- I1 and I3 ----
@@ -132,77 +186,119 @@ def test_users_skip_pods_that_are_deleted_finished_or_terminating():
 
 def test_touched_workloads_include_the_top_owner_of_a_deleted_pod():
     effects = [{"object": "Pod hr/geo-1-a", "action": "deleted"}]
-    assert facts.touched_workloads(effects, by_key(*GEO_APP)) == ["Deployment hr/geo"]
+    assert touched_workloads(effects, by_key(*GEO_APP)) == ["Deployment hr/geo"]
 
 
 def test_a_created_workload_is_not_touched():
     effects = [{"object": "Deployment hr/geo", "action": "created", "body": {}}]
-    assert facts.touched_workloads(effects, by_key(*GEO_APP)) == []
+    assert touched_workloads(effects, by_key(*GEO_APP)) == []
+
+
+def replicas_after(effect):
+    effects = []
+    if effect is not None:
+        effects.append(effect)
+    return facts.replicas_after(case(GEO, [deployment(replicas=3)], effects))
 
 
 def test_replicas_after():
-    assert facts.replicas_after(None, 3) == 3
-    assert facts.replicas_after({"action": "deleted"}, 3) == 0
-    assert facts.replicas_after(changed("x", "spec.replicas", 3, 1), 3) == 1
-    assert facts.replicas_after(changed("x", "spec.replicas", 3, "(none)"), 3) is None
-    assert facts.replicas_after(changed("x", "metadata.labels.a", "b", "c"), 3) == 3
+    assert replicas_after(None) == 3
+    assert replicas_after({"object": GEO, "action": "deleted"}) == 0
+    assert replicas_after(changed(GEO, "spec.replicas", 3, 1)) == 1
+    assert replicas_after(changed(GEO, "spec.replicas", 3, "(none)")) is None
+    assert replicas_after(changed(GEO, "metadata.labels.a", "b", "c")) == 3
 
 
 def test_a_restart_changes_the_template():
     field = "spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"
-    assert facts.template_changed(changed("x", field, "(none)", "2026-12-17T17:57:21+05:30")) is True
-    assert facts.template_changed(changed("x", "spec.replicas", 1, 0)) is False
-    assert facts.template_changed(None) is False
+    assert lookups.template_changed(changed("x", field, "(none)", "2026-12-17T17:57:21+05:30")) is True
+    assert lookups.template_changed(changed("x", "spec.replicas", 1, 0)) is False
+    assert lookups.template_changed(None) is False
 
 
 def test_minimum_without_a_pdb_is_1_if_it_runs_pods():
-    assert facts.min_replicas(deployment(replicas=2), 2, {})[0] == 1
-    assert facts.min_replicas(deployment(replicas=0), 0, {})[0] == 0
-    assert facts.min_replicas(deployment(), None, {})[0] is None
+    assert lookups.min_replicas(deployment(replicas=2), 2, {}, Rules())[0] == 1
+    assert lookups.min_replicas(deployment(replicas=0), 0, {}, Rules())[0] == 0
+    assert lookups.min_replicas(deployment(), None, {}, Rules())[0] is None
 
 
 def test_minimum_from_one_pdb():
-    assert facts.min_replicas(deployment(), 3, by_key(pdb(min_available=2)))[0] == 2
+    assert lookups.min_replicas(deployment(), 3, by_key(pdb(min_available=2)), Rules())[0] == 2
     # A percentage is rounded up: 50% of 3 is 1.5, so 2.
-    assert facts.min_replicas(deployment(), 3, by_key(pdb(min_available="50%")))[0] == 2
+    assert lookups.min_replicas(deployment(), 3, by_key(pdb(min_available="50%")), Rules())[0] == 2
     # A PDB for another app doesn't count.
-    assert facts.min_replicas(deployment(), 3, by_key(pdb(app="rate", min_available=2)))[0] == 1
+    assert lookups.min_replicas(deployment(), 3, by_key(pdb(app="rate", min_available=2)), Rules())[0] == 1
 
 
 def test_minimum_is_unknown_when_m3_cant_tell():
     two = by_key(pdb("a", min_available=1), pdb("b", min_available=2))
-    assert facts.min_replicas(deployment(), 3, two)[0] is None
-    assert facts.min_replicas(deployment(), 3, by_key(pdb(min_available=1, expressions=True)))[0] is None
-    assert facts.min_replicas(deployment(), 3, by_key(pdb()))[0] is None  # no minAvailable
+    assert lookups.min_replicas(deployment(), 3, two, Rules())[0] is None
+    assert (
+        lookups.min_replicas(deployment(), 3, by_key(pdb(min_available=1, expressions=True)), Rules())[0]
+        is None
+    )
+    assert lookups.min_replicas(deployment(), 3, by_key(pdb()), Rules())[0] is None  # no minAvailable
+
+
+def test_the_users_minimum():
+    rules = Rules(minimum_pods={"hr/geo": 2})
+    assert lookups.min_replicas(deployment(), 3, {}, rules) == (2, "the rules file")
+    # With a PDB, the larger number counts, and an unreadable PDB stays unknown.
+    assert lookups.min_replicas(deployment(), 3, by_key(pdb(min_available=1)), rules) == (2, "the rules file")
+    assert lookups.min_replicas(deployment(), 3, by_key(pdb(min_available=3)), rules)[0] == 3
+    assert lookups.min_replicas(deployment(), 3, by_key(pdb()), rules)[0] is None
+    # Another workload keeps the default.
+    assert lookups.min_replicas(deployment("rate"), 3, {}, rules)[0] == 1
+
+
+def test_a_user_can_allow_a_workload_to_stop():
+    rules = Rules(minimum_pods={"hr/geo": 0})
+    assert lookups.min_replicas(deployment(), 1, {}, rules) == (0, "the rules file")
+    objects = [deployment()]
+    effects = [changed("Deployment hr/geo", "spec.replicas", 1, 0)]
+    assert solve(request_for(effects, objects, 2000, rules))["z3_result"] == "unsat"
+    assert solve(request_for(effects, objects, 2000, Rules()))["z3_result"] == "sat"
+
+
+def test_the_users_protected_namespaces():
+    rules = Rules(protected_namespaces=["payments"])
+    assert facts.in_protected_namespace(case("ConfigMap payments/a", rules=rules)) is True
+    assert facts.in_protected_namespace(case("ConfigMap hr/a", rules=rules)) is False
+
+
+def test_a_switched_off_rule_does_not_go_to_the_solver():
+    rules = Rules(rules_off=["I1"])
+    effects = [changed("Deployment hr/geo", "spec.replicas", 1, 0)]
+    ask = request_for(effects, [deployment()], 2000, rules)
+    assert [rule["name"] for rule in ask["rules"]] == ["I2", "I3", "I4", "I5"]
+    assert solve(ask)["z3_result"] == "unsat"
 
 
 def test_autoscaler_minimum_of_the_workload_it_targets():
-    key = "Deployment hr/geo"
-    assert facts.autoscaler_minimum(key, {}) == 0
-    assert facts.autoscaler_minimum(key, by_key(autoscaler(3))) == 3
-    assert facts.autoscaler_minimum(key, by_key(autoscaler(None))) == 1  # Kubernetes' default
-    assert facts.autoscaler_minimum(key, by_key(autoscaler(3, target="rate"))) == 0
+    assert facts.autoscaler_minimum(case(GEO)) == 0
+    assert facts.autoscaler_minimum(case(GEO, [autoscaler(3)])) == 3
+    assert facts.autoscaler_minimum(case(GEO, [autoscaler(None)])) == 1  # Kubernetes' default
+    assert facts.autoscaler_minimum(case(GEO, [autoscaler(3, target="rate")])) == 0
     other_namespace = autoscaler(3)
     other_namespace["metadata"]["namespace"] = "test"
-    assert facts.autoscaler_minimum(key, by_key(other_namespace)) == 0
+    assert facts.autoscaler_minimum(case(GEO, [other_namespace])) == 0
 
 
 def test_autoscaler_minimum_with_two_autoscalers_or_an_unreadable_one():
-    key = "Deployment hr/geo"
-    assert facts.autoscaler_minimum(key, by_key(autoscaler(2), autoscaler(4, name="b"))) == 4
-    assert facts.autoscaler_minimum(key, by_key(autoscaler("2"))) is None
+    assert facts.autoscaler_minimum(case(GEO, [autoscaler(2), autoscaler(4, name="b")])) == 4
+    assert facts.autoscaler_minimum(case(GEO, [autoscaler("2")])) is None
 
 
-def test_max_unavailable():
-    assert facts.max_unavailable("Deployment", {}, 4) == 1  # the default 25% of 4
+def test_rollout_unavailable():
+    assert lookups.rollout_unavailable("Deployment", {}, 4) == 1  # the default 25% of 4
     # 25% of 1 rounds down to 0, but maxSurge 25% rounds up to 1: no pod goes down first.
-    assert facts.max_unavailable("Deployment", {}, 1) == 0
+    assert lookups.rollout_unavailable("Deployment", {}, 1) == 0
     zero = {"rollingUpdate": {"maxUnavailable": 0, "maxSurge": 0}}
-    assert facts.max_unavailable("Deployment", zero, 1) == 1  # Kubernetes takes 1 down anyway
-    assert facts.max_unavailable("Deployment", {"type": "Recreate"}, 3) == 3
-    assert facts.max_unavailable("ReplicaSet", {}, 1) is None
-    assert facts.max_unavailable("Deployment", None, 1) is None  # a strategy M3 couldn't read
-    assert facts.max_unavailable("Deployment", {"rollingUpdate": "odd"}, 1) is None
+    assert lookups.rollout_unavailable("Deployment", zero, 1) == 1  # Kubernetes takes 1 down anyway
+    assert lookups.rollout_unavailable("Deployment", {"type": "Recreate"}, 3) == 3
+    assert lookups.rollout_unavailable("ReplicaSet", {}, 1) is None
+    assert lookups.rollout_unavailable("Deployment", None, 1) is None  # a strategy M3 couldn't read
+    assert lookups.rollout_unavailable("Deployment", {"rollingUpdate": "odd"}, 1) is None
 
 
 ROLLING = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "25%", "maxUnavailable": "25%"}}
@@ -224,37 +320,73 @@ ADD_ENV = {
 def test_strategy_after_applies_the_command_s_changes():
     obj = deployment(strategy=ROLLING)
     effect = {"object": "Deployment hr/geo", "action": "changed", "changes": TO_RECREATE}
-    assert facts.strategy_after(obj, effect) == {"type": "Recreate"}
+    assert lookups.strategy_after(obj, effect) == {"type": "Recreate"}
     assert obj["spec"]["strategy"] == ROLLING  # the snapshot itself is not changed
     more = changed("Deployment hr/geo", "spec.strategy.rollingUpdate.maxUnavailable", "25%", "100%")
-    assert facts.strategy_after(obj, more)["rollingUpdate"]["maxUnavailable"] == "100%"
+    assert lookups.strategy_after(obj, more)["rollingUpdate"]["maxUnavailable"] == "100%"
     whole = changed("Deployment hr/geo", "spec.strategy", ROLLING, {"type": "Recreate"})
-    assert facts.strategy_after(obj, whole) == {"type": "Recreate"}
+    assert lookups.strategy_after(obj, whole) == {"type": "Recreate"}
 
 
 def test_strategy_after_without_strategy_changes_is_the_strategy_before():
     obj = deployment(strategy=ROLLING)
-    assert facts.strategy_after(obj, None) == ROLLING
-    assert facts.strategy_after(obj, {"object": "Deployment hr/geo", "action": "deleted"}) == ROLLING
-    assert facts.strategy_after(obj, changed("Deployment hr/geo", "spec.replicas", 1, 2)) == ROLLING
+    assert lookups.strategy_after(obj, None) == ROLLING
+    assert lookups.strategy_after(obj, {"object": "Deployment hr/geo", "action": "deleted"}) == ROLLING
+    assert lookups.strategy_after(obj, changed("Deployment hr/geo", "spec.replicas", 1, 2)) == ROLLING
 
 
 def test_strategy_after_is_unknown_when_the_path_is_not_in_the_snapshot():
     obj = deployment()  # no spec.strategy in the snapshot
     effect = changed("Deployment hr/geo", "spec.strategy.rollingUpdate.maxSurge", "25%", 0)
-    assert facts.strategy_after(obj, effect) is None
+    assert lookups.strategy_after(obj, effect) is None
 
 
 def test_ready_pods_count_only_ready_pods_of_the_workload():
-    objects = by_key(*GEO_APP, pod("geo-1-b", ready=False), pod("rate-1-a", owner="rate-1"))
-    assert facts.ready_pods("Deployment hr/geo", objects, ["Pod hr/geo-1-a"]) == (1, 1)
+    objects = GEO_APP + [pod("geo-1-b", ready=False), pod("rate-1-a", owner="rate-1")]
+    effects = [{"object": "Pod hr/geo-1-a", "action": "deleted"}]
+    assert facts.ready_before(case(GEO, objects, effects)) == 1
+    assert facts.ready_deleted(case(GEO, objects, effects)) == 1
+
+
+NEW_IMAGE = changed(GEO, "spec.template.spec.containers[0].image", "geo:1", "geo:2")
+
+
+def three_pods(strategy):
+    pods = [pod("geo-1-a"), pod("geo-1-b"), pod("geo-1-c")]
+    return [deployment(replicas=3, strategy=strategy), replica_set(replicas=3)] + pods
+
+
+def test_ready_during_a_rollout_goes_down_to_its_worst_moment():
+    one_at_a_time = {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1, "maxSurge": 0}}
+    rolling = case(GEO, three_pods(one_at_a_time), [NEW_IMAGE])
+    assert facts.max_unavailable(rolling) == 1
+    assert facts.ready_during(rolling) == {"from": 2, "to": 3}
+    recreate = case(GEO, three_pods({"type": "Recreate"}), [NEW_IMAGE])
+    assert facts.max_unavailable(recreate) == 3
+    assert facts.ready_during(recreate) == {"from": 0, "to": 3}
+
+
+def test_ready_during_without_a_rollout_only_loses_the_deleted_pods():
+    effects = [{"object": "Pod hr/geo-1-a", "action": "deleted"}]
+    quiet = case(GEO, three_pods({"type": "Recreate"}), effects)
+    assert facts.max_unavailable(quiet) == 0
+    assert facts.ready_during(quiet) == {"from": 2, "to": 2}
+
+
+def test_ready_during_an_unreadable_rollout_may_go_down_to_0():
+    unreadable = case(GEO, three_pods({"rollingUpdate": "odd"}), [NEW_IMAGE])
+    assert facts.max_unavailable(unreadable) is None
+    assert facts.ready_during(unreadable) == {"from": 0, "to": 3}
+    result = solve(request_for([NEW_IMAGE], three_pods({"rollingUpdate": "odd"}), 2000, Rules()))
+    assert result["violated_invariants"] == ["I3 Deployment hr/geo"]
+    assert result["missing_facts"] == ["Deployment hr/geo: max_unavailable"]
 
 
 # ---- end to end: effects from the 17/12 live check -> facts -> Z3 ----
 
 
 def solve_effects(effects, objects):
-    return solve(facts.request_for(effects, objects, 2000))
+    return solve(request_for(effects, objects, 2000, Rules()))
 
 
 def test_scale_geo_to_zero_is_sat():
@@ -337,6 +469,15 @@ def test_a_refused_command_changes_nothing_and_is_unsat():
 # ---- the gaps step 4 found (22/12): Services, DaemonSets, lone pods, volumes ----
 
 
+def services_checked(effects, objects):
+    """The Services M3 checks rules about "service" for."""
+    keys = []
+    for item in request_for(effects, objects, 2000, Rules())["cases"]:
+        if item["for_each"] == "service":
+            keys.append(item["object"])
+    return keys
+
+
 def service(selector, name="geo"):
     spec = {}
     if selector is not None:
@@ -373,7 +514,7 @@ def test_deleting_a_service_that_selects_no_pod_is_unsat():
 def test_deleting_a_service_without_a_selector_is_sat():
     result = solve_effects([{"object": "Service hr/geo", "action": "deleted"}], [service(None)])
     assert result["z3_result"] == "sat"
-    assert "Service hr/geo: ready_before" in result["missing_facts"]
+    assert "Service hr/geo: selected_ready_before" in result["missing_facts"]
 
 
 def test_pointing_a_service_at_no_pod_is_sat_and_repairing_it_is_unsat():
@@ -386,7 +527,7 @@ def test_pointing_a_service_at_no_pod_is_sat_and_repairing_it_is_unsat():
 
 def test_a_service_change_that_keeps_its_pods_needs_no_rule():
     effects = [changed("Service hr/geo", "metadata.labels", "(none)", {"team": "sre"})]
-    assert facts.request_for(effects, SERVED, 2000)["services"] == []
+    assert services_checked(effects, SERVED) == []
 
 
 def test_removing_the_label_a_service_uses_is_sat_for_the_only_pod():
@@ -406,16 +547,15 @@ def test_changing_the_template_label_a_service_uses_is_sat():
 def test_a_deleted_pod_with_an_owner_still_counts_for_its_service():
     # Its owner starts a new one. I3 decides whether enough pods stay ready until then.
     effects = [{"object": "Pod hr/geo-1-a", "action": "deleted"}]
-    request = facts.request_for(effects, SERVED, 2000)
-    assert request["services"] == []
-    assert solve(request)["violated_invariants"] == ["I3 Deployment hr/geo"]
+    assert services_checked(effects, SERVED) == []
+    assert solve_effects(effects, SERVED)["violated_invariants"] == ["I3 Deployment hr/geo"]
 
 
 def test_a_service_in_another_namespace_is_not_affected():
     other = service({"io.app": "geo"})
     other["metadata"]["namespace"] = "shop"
     effects = [changed("Pod hr/geo-1-a", "metadata.labels.io.app", "geo", "(none)")]
-    assert facts.request_for(effects, [labelled_pod(), other], 2000)["services"] == []
+    assert services_checked(effects, [labelled_pod(), other]) == []
 
 
 def daemon_set(wanted=3, strategy=None):
@@ -441,7 +581,7 @@ RESTART = "spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"
 def test_deleting_a_daemon_set_is_sat():
     effects = [{"object": "DaemonSet hr/agent", "action": "deleted"}]
     for item in agent_pods():
-        effects.append({"object": facts.key_of(item), "action": "deleted"})
+        effects.append({"object": key_of(item), "action": "deleted"})
     result = solve_effects(effects, [daemon_set()] + agent_pods())
     assert result["violated_invariants"] == ["I1 DaemonSet hr/agent", "I3 DaemonSet hr/agent"]
 
@@ -464,18 +604,18 @@ def test_moving_a_daemon_set_to_other_nodes_is_sat():
     assert result["violated_invariants"] == ["I3 DaemonSet hr/agent"]
 
 
-def test_max_unavailable_of_a_daemon_set():
-    assert facts.max_unavailable("DaemonSet", {}, 4) == 1
-    assert facts.max_unavailable("DaemonSet", {"type": "OnDelete"}, 4) == 0
+def test_rollout_unavailable_of_a_daemon_set():
+    assert lookups.rollout_unavailable("DaemonSet", {}, 4) == 1
+    assert lookups.rollout_unavailable("DaemonSet", {"type": "OnDelete"}, 4) == 0
     half = {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": "30%"}}
-    assert facts.max_unavailable("DaemonSet", half, 4) == 2  # 1.2, rounded up
-    assert facts.max_unavailable("DaemonSet", {"rollingUpdate": "odd"}, 4) is None
+    assert lookups.rollout_unavailable("DaemonSet", half, 4) == 2  # 1.2, rounded up
+    assert lookups.rollout_unavailable("DaemonSet", {"rollingUpdate": "odd"}, 4) is None
 
 
 def test_strategy_after_reads_a_daemon_set_s_update_strategy():
     obj = daemon_set(strategy={"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1}})
     effect = changed("DaemonSet hr/agent", "spec.updateStrategy.rollingUpdate.maxUnavailable", 1, "100%")
-    assert facts.strategy_after(obj, effect)["rollingUpdate"]["maxUnavailable"] == "100%"
+    assert lookups.strategy_after(obj, effect)["rollingUpdate"]["maxUnavailable"] == "100%"
 
 
 def test_deleting_a_running_pod_that_nothing_owns_is_sat():

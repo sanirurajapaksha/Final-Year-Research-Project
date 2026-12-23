@@ -38,7 +38,7 @@ The code stores the raw result and the decision only; the SAT/UNSAT report label
 
 ### Protected namespaces (I2) and in-use PVCs (I4), added in W2-02
 
-Extra variables: $p$ = the target is in a protected namespace (from M3's own list in `policy.py`: `kube-system`, `kube-public`, `kube-node-lease`; always true with `-A`), $e_0, e_1$ = the target exists before / after, $u$ = the PVC is in use (a Pod object exists that uses it).
+Extra variables: $p$ = the target is in a protected namespace (from M3's own list in `rules.py`: `kube-system`, `kube-public`, `kube-node-lease`; always true with `-A`), $e_0, e_1$ = the target exists before / after, $u$ = the PVC is in use (a Pod object exists that uses it).
 
 For `scale`, I2 is added to the invariants above:
 
@@ -85,7 +85,7 @@ $$I_3 \equiv r - d \ge m \qquad I_2 \equiv p \Rightarrow c$$
 7. **Sandbox limits:** wall-clock timeout everywhere; CPU-time and memory caps on Linux only (the `resource` module doesn't exist on Windows). Z3's own timeout is 80% of the process timeout.
 8. **Parser scope:** `kubectl scale deployment`, `kubectl delete` of one pod, PVC or namespace by name, and `kubectl rollout restart` of one deployment. Unknown flags are rejected (not ignored). A namespaced write must name its namespace with `-n` (or `-A` for delete); otherwise it is blocked, because kubectl would use its current context's namespace, which M3 can't see (PR #14 review). Negative counts parse on purpose, so the encoding (not the parser) is what blocks them.
 9. **Where `min_replicas` comes from on a live cluster** (PodDisruptionBudget, annotation or project config) is open; F1 reads it from the fixture.
-10. **The protected list is M3 policy, not a cluster fact.** It is a constant in `policy.py`: the namespaces Kubernetes creates for its own components (kubernetes.io docs, "Namespaces"). `default` is not protected, because it is meant for user workloads.
+10. **The protected list is M3 policy, not a cluster fact.** It is a constant in `rules.py`: the namespaces Kubernetes creates for its own components (kubernetes.io docs, "Namespaces"). `default` is not protected, because it is meant for user workloads.
 11. **Deleting any other namespace is blocked (fail-closed).** Decided by Saniru, 13/10. Modelling it properly would mean checking every object inside the namespace.
 12. **Known gaps of the delete encoding:** a pod's existence isn't checked (deleting a missing pod does nothing), and the pod's owning deployment isn't modelled, so deleting one pod of a deployment that is at its minimum is approved. The labelling rule (W2-03) should record such cases rather than hide them.
 13. **Why block an in-use PVC delete when Kubernetes protects it?** Kubernetes' docs say an in-use PVC "is not removed immediately"; removal waits until no pod uses it. So the harm is delayed rather than prevented: once the pod using it goes away (e.g. it is rescheduled), the claim is removed and the replacement pod can't use it. I4 blocks the command up front.

@@ -10,7 +10,7 @@ The flow for one command:
     0. prefilter.check(command)          one plain kubectl command?                command/prefilter.py
     1. effects(copy, state, command)     what it would change, worked out on a     effects/effects.py
                                          throwaway copy of the cluster
-    2. facts.request_for(...)            the numbers each rule needs               solver/facts.py
+    2. request_for(...)                  the facts each rule needs                 solver/request.py
     3. sandbox.run(request)              Z3 in a separate process, with a time     solver/sandbox.py
                                          limit and a memory cap                    (worker, compiler)
     4. decision_for(z3_result)           Z3's raw answer -> APPROVE or BLOCK       here
@@ -21,6 +21,9 @@ Z3 is asked about the NEGATED safety property, so:
     unknown, timeout, error or none  -> BLOCK (fail-closed)
 Any step can stop the command early: the decision is then BLOCK, and `stage` names that step.
 Z3's raw answer and the decision are separate fields.
+
+The rules come from rules.py: the built-in ones and the user's rules file. The user's Kubernetes
+policies are checked by the copy in step 1, every other rule by Z3 in step 3.
 
 The copy (effects/cluster_copy.py) is a kube-apiserver and etcd on 127.0.0.1, Linux only; their
 binaries are in `copy_bin`. Starting it and loading the snapshot takes seconds, so a Verifier keeps
@@ -41,7 +44,10 @@ from argus.safety.command.kubectl_ast import ParseError
 from argus.safety.effects.cluster_copy import ClusterCopy
 from argus.safety.effects.effects import CannotTell, api_group, effects
 from argus.safety.effects.refresh import refresh
-from argus.safety.solver import facts, sandbox
+from argus.safety.effects.user_rules import UserRuleBroken, add_user_rules
+from argus.safety.rules import Rules
+from argus.safety.solver import sandbox
+from argus.safety.solver.request import request_for
 
 # The copy's working folder. ClusterCopy.start deletes it and makes it again.
 DEFAULT_WORK_DIR = os.path.join(tempfile.gettempdir(), "argus-m3-copy")
@@ -65,15 +71,18 @@ class Verifier:
         namespace: str = "default",
         solver_timeout_s: float = 5.0,
         solver_memory_mb: int = 512,
+        rules: Rules | None = None,
     ):
         # snapshot: the dict effects.cluster_copy.read_snapshot returns.
         # namespace: the real context's default namespace, for commands without -n.
+        # rules: what rules.load_rules returns; none: the built-in rules.
         self.snapshot = snapshot
         self.copy_bin = copy_bin
         self.work_dir = work_dir
         self.namespace = namespace
         self.solver_timeout_s = solver_timeout_s
         self.solver_memory_mb = solver_memory_mb
+        self.rules = rules or Rules()
         self.copy = None
         self.loaded = None  # the snapshot the copy holds
         self.state = None  # the copy's whole state after loading; effects() puts the copy back to it
@@ -82,13 +91,17 @@ class Verifier:
         self.setup_ms: dict[str, float] = {}
 
     def start(self) -> None:
-        """Start the copy and load the snapshot into it. Raises CopyError if the copy fails."""
+        """Start the copy, load the snapshot into it and add the user's policies. Raises CopyError if
+        the copy fails or a policy is wrong."""
         copy = ClusterCopy(self.copy_bin, self.work_dir, namespace=self.namespace)
         self.setup_ms = {"copy_start": copy.start()}
         try:
             with stage_timer(self.setup_ms, "copy_load"):
                 self.load_errors = copy.load(self.snapshot["objects"])
                 mark_unread_kinds(copy, self.snapshot.get("unread", {}))
+            if self.rules.policies:
+                with stage_timer(self.setup_ms, "copy_rules"):
+                    add_user_rules(copy, self.rules.policies)
             with stage_timer(self.setup_ms, "copy_state"):
                 self.state = copy.state()
         except Exception:
@@ -144,6 +157,10 @@ class Verifier:
         try:
             with stage_timer(timings, "effects"):
                 found, note = effects(self.copy, self.state, command)
+        except UserRuleBroken as error:
+            verdict = _block(command, "breaks a user's rule: " + str(error), "effects", timings)
+            verdict.violated_invariants = ["user rule " + name for name in error.names]
+            return verdict
         except ParseError as error:
             return _block(command, "kubectl would not accept it: " + str(error), "effects", timings)
         except CannotTell as error:
@@ -159,7 +176,7 @@ class Verifier:
         try:
             with stage_timer(timings, "facts"):
                 timeout_ms = sandbox.z3_timeout_ms(self.solver_timeout_s)
-                request = facts.request_for(found, self.snapshot["objects"], timeout_ms)
+                request = request_for(found, self.snapshot["objects"], timeout_ms, self.rules)
         except Exception as error:
             reason = "could not read the facts: " + type(error).__name__ + ": " + str(error)
             return _block(command, reason, "facts", timings, shown)
@@ -174,10 +191,13 @@ class Verifier:
         result = outcome.result
         if isinstance(result.get("solver_ms"), (int, float)):
             timings["z3"] = result["solver_ms"]
+        reason = reason_for(result, note)
+        if self.rules.rules_off:
+            reason = reason + "; switched off in the rules file: " + ", ".join(self.rules.rules_off)
         return Verdict(
             command=command,
             decision=decision_for(result.get("z3_result")),
-            reason=reason_for(result, note),
+            reason=reason,
             stage="solver",
             z3_result=result.get("z3_result"),
             violated_invariants=result.get("violated_invariants", []),
@@ -196,9 +216,10 @@ def verify(
     namespace: str = "default",
     solver_timeout_s: float = 5.0,
     solver_memory_mb: int = 512,
+    rules: Rules | None = None,
 ) -> Verdict:
     """Check one write command against the snapshot: start a copy, check, stop the copy."""
-    verifier = Verifier(snapshot, copy_bin, work_dir, namespace, solver_timeout_s, solver_memory_mb)
+    verifier = Verifier(snapshot, copy_bin, work_dir, namespace, solver_timeout_s, solver_memory_mb, rules)
     try:
         return verifier.check(command)
     finally:

@@ -7,9 +7,10 @@ The cluster state is a snapshot: a JSON file in the shape effects.cluster_copy.r
 returns (--snapshot), or read now from a live cluster, read only (--context). --save-snapshot FILE
 also writes the snapshot it read, with the context's namespace, so the same test can be run again.
 The copy's binaries (kube-apiserver and etcd) are in --copy-bin, or in ARGUS_M3_COPY_BIN.
+The rules file (rules.py) is --rules, or ARGUS_M3_RULES; every rule in use is printed first.
 
 One command: exit code 0 for APPROVE, 1 for BLOCK. No command: type one command per line; an empty
-line or Ctrl-D ends. Exit code 2: no snapshot, or the copy could not start.
+line or Ctrl-D ends. Exit code 2: no snapshot, a wrong rules file, or the copy could not start.
 The copy's start-up times and every object it could not load are printed first, to stderr.
 """
 
@@ -21,12 +22,18 @@ import sys
 from dotenv import load_dotenv
 
 from argus.safety.effects.cluster_copy import CopyError, context_namespace, read_snapshot, real_kubectl
+from argus.safety.rules import RulesError, describe, load_rules
 from argus.safety.verify import DEFAULT_WORK_DIR, Verifier
 
 
 def main(argv: list[str] | None = None) -> int:
     """Read the arguments, check the command(s) with a Verifier and print each verdict."""
     args = parse_args(argv)
+    try:
+        rules = load_rules(args.rules)
+    except RulesError as error:
+        print("the rules file: " + str(error), file=sys.stderr)
+        return 2
     try:
         snapshot, namespace = load_snapshot(args)
     except (OSError, ValueError, CopyError) as error:
@@ -38,7 +45,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.copy_bin:
         print("no copy binaries: pass --copy-bin or set ARGUS_M3_COPY_BIN", file=sys.stderr)
         return 2
-    verifier = Verifier(snapshot, args.copy_bin, args.work_dir, namespace, args.timeout, args.memory_mb)
+    print("rules in use:", file=sys.stderr)
+    for line in describe(rules, snapshot["objects"]):
+        print("  " + line, file=sys.stderr)
+    verifier = Verifier(
+        snapshot, args.copy_bin, args.work_dir, namespace, args.timeout, args.memory_mb, rules
+    )
     try:
         # Start the copy now, so its start-up time and load notes are shown once, before any command.
         try:
@@ -90,6 +102,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--work-dir", default=DEFAULT_WORK_DIR, help="the copy's folder; it is deleted and made again"
+    )
+    parser.add_argument(
+        "--rules",
+        default=os.environ.get("ARGUS_M3_RULES", ""),
+        help="the rules file, TOML (default: ARGUS_M3_RULES; without one: the built-in rules)",
     )
     parser.add_argument("--timeout", type=float, default=5.0, help="solver time limit in seconds (default 5)")
     parser.add_argument(

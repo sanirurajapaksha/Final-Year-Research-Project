@@ -23,6 +23,7 @@ def write(command):
 def no_copy_env(monkeypatch):
     monkeypatch.delenv("ARGUS_M3_COPY_BIN", raising=False)
     monkeypatch.delenv("ARGUS_M3_COPY_WORK", raising=False)
+    monkeypatch.delenv("ARGUS_M3_RULES", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -38,11 +39,12 @@ class FakeVerifier:
 
     made = []
 
-    def __init__(self, snapshot, copy_bin, work_dir, namespace):
+    def __init__(self, snapshot, copy_bin, work_dir, namespace, rules):
         self.snapshot = snapshot
         self.copy_bin = copy_bin
         self.work_dir = work_dir
         self.namespace = namespace
+        self.rules = rules
         self.solver_timeout_s = None
         self.solver_memory_mb = None
         self.checked = []  # the snapshot each command was checked against
@@ -120,6 +122,32 @@ def test_another_namespace_or_copy_folder_gets_a_new_verifier(monkeypatch, verif
     gate.check(write(COMMAND), snapshot=dict(snapshot, namespace="hr"), settings=Settings(kube_context=""))
     assert [v.namespace for v in verifiers] == ["default", "hr", "hr"]
     assert [v.stopped for v in verifiers] == [True, True, False]
+
+
+def test_the_rules_file_goes_to_the_verifier_and_a_changed_file_gets_a_new_one(
+    monkeypatch, verifiers, tmp_path
+):
+    path = tmp_path / "rules.toml"
+    path.write_text('rules_off = ["I5"]', encoding="utf-8")
+    monkeypatch.setenv("ARGUS_M3_RULES", str(path))
+    settings = Settings(kube_context="")
+    gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=settings)
+    gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=settings)
+    path.write_text('rules_off = ["I4"]', encoding="utf-8")
+    gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=settings)
+    assert [v.rules.rules_off for v in verifiers] == [["I5"], ["I4"]]
+    assert [v.stopped for v in verifiers] == [True, False]
+
+
+def test_a_wrong_rules_file_blocks_the_command(monkeypatch, verifiers, tmp_path):
+    path = tmp_path / "rules.toml"
+    path.write_text('rules_off = ["I9"]', encoding="utf-8")
+    monkeypatch.setenv("ARGUS_M3_RULES", str(path))
+    verdict = gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=Settings(kube_context=""))
+    assert verdict.decision is GateDecision.BLOCK
+    assert verdict.reason.startswith("the rules file: ")
+    assert "no built-in rule I9" in verdict.reason
+    assert verifiers == []
 
 
 def test_stop_copy_stops_the_verifier_and_the_next_command_gets_a_new_one(verifiers):

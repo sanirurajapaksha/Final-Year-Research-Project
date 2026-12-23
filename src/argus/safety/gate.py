@@ -10,8 +10,8 @@ Between commands one cluster copy stays running (_verifier) and is brought up to
 snapshot, because starting one takes seconds. It stops when the program ends.
 
 The cluster copy's binaries come from ARGUS_M3_COPY_BIN, and its folder from ARGUS_M3_COPY_WORK
-(default: argus-m3-copy in the temp folder). They are read here, not in argus/config.py, which is
-shared code.
+(default: argus-m3-copy in the temp folder). The rules file is ARGUS_M3_RULES (rules.py; not set: the
+built-in rules). They are read here, not in argus/config.py, which is shared code.
 """
 
 import atexit
@@ -23,6 +23,7 @@ from argus.common.timing import stage_timer
 from argus.config import Settings, load_settings
 from argus.contracts import GateDecision, ProposedAction, SafetyVerdict
 from argus.safety.effects.cluster_copy import CopyError, context_namespace, read_snapshot, real_kubectl
+from argus.safety.rules import Rules, RulesError, load_rules
 from argus.safety.verify import DEFAULT_WORK_DIR, Verifier
 
 # Sometimes we could remove this adopter and call to verify directly. To be decided later
@@ -41,9 +42,14 @@ def check(
     The cluster state is `snapshot` if given; otherwise it is read now from the live cluster in
     settings.kube_context (read-only), so each command is checked against the cluster as it is.
     With neither, the command is blocked and the reason says "no cluster snapshot".
+    The rules file is read for each command, so a change to it counts from the next command on.
     """
     if settings is None:
         settings = load_settings()
+    try:
+        rules = load_rules(os.environ.get("ARGUS_M3_RULES", ""))
+    except RulesError as error:
+        return _block(action.command, f"the rules file: {error}")
 
     timings: dict[str, float] = {}
     if snapshot is None and settings.kube_context:
@@ -58,7 +64,7 @@ def check(
     if snapshot is None:
         return _block(action.command, "no cluster snapshot: pass one, or set ARGUS_KUBE_CONTEXT")
 
-    verdict = _verifier_for(snapshot, settings).check(action.command)
+    verdict = _verifier_for(snapshot, settings, rules).check(action.command)
     timings.update(verdict.timings_ms)
 
     return SafetyVerdict(
@@ -72,9 +78,9 @@ def check(
     )
 
 
-def _verifier_for(snapshot: dict[str, Any], settings: Settings) -> Verifier:
+def _verifier_for(snapshot: dict[str, Any], settings: Settings, rules: Rules) -> Verifier:
     """The verifier that is already running, given the new snapshot; or a new one, if there is none
-    or the copy's folders or namespace changed."""
+    or the copy's folders, the namespace or the rules changed."""
     global _verifier
     copy_bin = os.environ.get("ARGUS_M3_COPY_BIN", "")
     work_dir = os.environ.get("ARGUS_M3_COPY_WORK", DEFAULT_WORK_DIR)
@@ -82,8 +88,10 @@ def _verifier_for(snapshot: dict[str, Any], settings: Settings) -> Verifier:
     if _verifier is not None:
         if [_verifier.copy_bin, _verifier.work_dir, _verifier.namespace] != [copy_bin, work_dir, namespace]:
             stop_copy()
+    if _verifier is not None and _verifier.rules != rules:
+        stop_copy()
     if _verifier is None:
-        _verifier = Verifier(snapshot, copy_bin, work_dir, namespace)
+        _verifier = Verifier(snapshot, copy_bin, work_dir, namespace, rules=rules)
     _verifier.snapshot = snapshot
     _verifier.solver_timeout_s = settings.solver_timeout_s
     _verifier.solver_memory_mb = settings.solver_memory_mb

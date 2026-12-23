@@ -18,6 +18,9 @@ Then four delete rules add what the real cluster's controllers would delete (add
 
 A refusal (the command fails on the copy) counts as "no change" only when the real cluster would
 refuse in the same way (check_refusals). Otherwise CannotTell is raised, and M3 blocks the command.
+
+The user's own rules are on the copy too (user_rules.py). If its API server refuses any part of the
+command, or a deletion the delete rules add, because of one, UserRuleBroken is raised: M3 blocks.
 """
 
 import json
@@ -26,7 +29,8 @@ from copy import deepcopy
 
 from argus.safety.command import kubectl_ast, prefilter
 from argus.safety.command.kubectl_grammar import COMMANDS
-from argus.safety.effects.cluster_copy import CopyError, clean, key_of
+from argus.safety.effects.cluster_copy import TOKEN, CopyError, clean, json_objects, key_of
+from argus.safety.effects.user_rules import PREFIX, PROBE, check_answer
 
 # Commands that change the cluster although kubectl has no --dry-run for them (kubectl v1.32.5).
 CHANGES_WITHOUT_DRY_RUN = [
@@ -72,7 +76,8 @@ def effects(copy, state, command):
 
     `state` is the copy's whole state (copy.state()). After a real run the copy is put back to it.
     Returns (effects, note). Raises kubectl_ast.ParseError if kubectl wouldn't accept the command,
-    CannotTell if the copy can't tell its effect, and CopyError if the copy itself fails.
+    UserRuleBroken if it breaks a rule the user wrote, CannotTell if the copy can't tell its effect,
+    and CopyError if the copy itself fails.
     """
     ast = kubectl_ast.build(command)
     path = ast.verb
@@ -95,7 +100,29 @@ def effects(copy, state, command):
         found, note = real_run(copy, state, words)
     orphan = ast.flags.get("cascade") in ["orphan", "false"]
     add_deletions(found, state, orphan)
+    if copy.user_rules:
+        check_own_rules(found)
+        check_deletions(copy, found, state)
     return found, note
+
+
+def check_own_rules(found):
+    """The command reaches the rules M3 put on the copy (e.g. it deletes every policy). They may have
+    been away for a moment, so this copy can't be trusted: CopyError makes M3 block and start a new one."""
+    for effect in found:
+        name = effect["object"].split("/", 1)[1]
+        if effect["object"].startswith("ValidatingAdmissionPolicy") and name.startswith((PREFIX, PROBE)):
+            raise CopyError("the command changes the rules M3 put on the copy: " + effect["object"])
+
+
+def check_deletions(copy, found, state):
+    """Ask the user's rules about each deletion the delete rules added: the command didn't ask for it,
+    but the real cluster would do it. A server dry-run, so nothing is deleted."""
+    for effect in found:
+        if effect["action"] == "deleted" and "because" in effect:
+            path = copy.object_uri(state[effect["object"]], True) + "?dryRun=All"
+            _status, answer = copy.api("DELETE", path, token=TOKEN)
+            check_answer(answer.get("message", ""))
 
 
 def copy_files(ast):
@@ -112,6 +139,7 @@ def dry_run(copy, state, words):
     commands print the object as it was before the change (scale, rollout undo).
     """
     proc = copy.kubectl(["-v=6"] + with_flags(words, ["--dry-run=server", "-o", "json"]))
+    check_answer(proc.stderr)
     if proc.returncode != 0:
         return None
     check_refusals(copy, proc)
@@ -137,6 +165,7 @@ def delete_dry_run(copy, state, ast, words):
     Without -n the namespace may come from a file (-f), so any namespace matches.
     """
     proc = copy.kubectl(["-v=6"] + with_flags(words, ["--dry-run=server", "-o", "name"]))
+    check_answer(proc.stderr)
     if proc.returncode != 0:
         return None
     check_refusals(copy, proc)
@@ -177,18 +206,33 @@ def real_run(copy, state, words):
     Returns (effects, note)."""
     try:
         proc = copy.kubectl(["-v=6"] + words, timeout_s=REAL_RUN_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
+        log = proc.stderr
+    except subprocess.TimeoutExpired as error:
         proc = None
+        log = error.stderr or ""
+        if isinstance(log, bytes):  # Python gives bytes here on Linux, even with text=True
+            log = log.decode("utf-8", "replace")
     after = copy.state()
     found = diff_states(state, after)
     if found:
         restore(copy, state, after)
+    check_answer(log)
+    if proc is None and copy.user_rules:
+        check_unexplained_refusals(log)
     if proc is not None:
         return found, check_refusals(copy, proc)
     waited = "kubectl was still running after " + str(REAL_RUN_TIMEOUT_S) + " s"
     if not found:
         raise CannotTell(waited + " and had changed nothing: it waits for a controller or a node")
     return found, waited + ": the rest waits for a controller or a node"
+
+
+def check_unexplained_refusals(log):
+    """kubectl was stopped while it waited, before it said why a request was refused (drain prints that
+    at its end). The reason may be one of the user's rules, so CannotTell."""
+    for status, method, url in refused_requests(log):
+        if status not in [404, 409, 429]:
+            raise CannotTell("the copy answered HTTP " + str(status) + " to " + method + " " + url)
 
 
 def check_refusals(copy, proc):
@@ -479,23 +523,6 @@ def diff(before, after, path, out):
             diff(before[i], after[i], path + "[" + str(i) + "]", out)
     elif before != after:
         out.append({"field": path, "before": before, "after": after})
-
-
-def json_objects(text):
-    """Every object in kubectl's -o json output: one object, a List, or several objects in a row."""
-    decoder = json.JSONDecoder()
-    objects = []
-    text = text.strip()
-    position = 0
-    while position < len(text):
-        obj, position = decoder.raw_decode(text, position)
-        if obj.get("kind") == "List":
-            objects.extend(obj.get("items", []))
-        else:
-            objects.append(obj)
-        while position < len(text) and text[position].isspace():
-            position += 1
-    return objects
 
 
 def with_flags(words, extra):

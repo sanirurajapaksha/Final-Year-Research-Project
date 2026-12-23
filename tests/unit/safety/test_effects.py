@@ -16,6 +16,7 @@ from argus.safety.effects.effects import (
     kind_of,
     refused_requests,
 )
+from argus.safety.effects.user_rules import UserRuleBroken
 
 
 def obj(kind, name, namespace="hr", api_version="v1", owner=None):
@@ -75,6 +76,7 @@ class FakeCopy:
     `states` in order. Calls made while putting the copy back always succeed."""
 
     def __init__(self, respond=None, states=None):
+        self.user_rules = False
         self.incomplete_kinds = set()
         self.api_paths = {
             "v1 Pod": ("pods", True),
@@ -88,6 +90,8 @@ class FakeCopy:
         self.replaced = []
         self.created = []
         self.deleted = []
+        self.asked = []
+        self.protected = []
 
     def kubectl(self, args, stdin_text=None, timeout_s=60):
         self.calls.append(args)
@@ -107,6 +111,17 @@ class FakeCopy:
     def create_one(self, item, new_uids):
         self.created.append(key_of(item))
         return ""
+
+    def object_uri(self, item, with_name):
+        return key_of(item)
+
+    def api(self, method, path, body=None, token=None):
+        """Only the user's rules use this: the deletions they refuse are in `protected`."""
+        self.asked.append(method + " " + path)
+        for key in self.protected:
+            if path.startswith(key + "?"):
+                return 422, {"message": DENIED}
+        return 200, {}
 
 
 # Commands that need no run on the copy
@@ -482,6 +497,65 @@ def test_a_deleted_name_found_in_two_namespaces_is_decided_by_a_real_run():
         {"object": "Pod shop/web", "action": "deleted"},
     ]
     assert fake.created == ["Pod hr/web", "Pod shop/web"]
+
+
+# The user's own rules (user_rules.py)
+
+DENIED = (
+    "persistentvolumeclaims \"data\" is forbidden: ValidatingAdmissionPolicy 'm3-rule-keep-claims' with "
+    "binding 'm3-rule-keep-claims' denied request: claims are never deleted"
+)
+
+
+def test_a_dry_run_that_a_users_rule_refuses_is_a_broken_rule():
+    line = log("DELETE", "/api/v1/namespaces/hr/persistentvolumeclaims/data", 422, "Unprocessable Entity")
+    for command in ["kubectl delete pvc data -n hr", "kubectl label pvc data a=b -n hr"]:
+        fake = FakeCopy(respond=refused(line, last="Error from server: " + DENIED))
+        with pytest.raises(UserRuleBroken, match="keep-claims: claims are never deleted"):
+            effects(fake, {}, command)
+
+
+def test_a_real_run_that_a_users_rule_refuses_in_part_is_put_back_first():
+    before = state_of(deployment("geo", 1), deployment("rate", 1))
+    after = state_of(deployment("geo", 2), deployment("rate", 1))
+    fake = FakeCopy(respond=refused(last="error: " + DENIED), states=[after, before])
+    with pytest.raises(UserRuleBroken):
+        effects(fake, before, "kubectl rollout restart deploy -n hr")
+    assert ("Deployment hr/geo", "") in fake.replaced
+
+
+def test_a_deletion_the_delete_rules_add_is_checked_against_the_users_rules():
+    state = state_of(obj("Namespace", "hr", namespace=""), obj("PersistentVolumeClaim", "data"))
+    fake = FakeCopy(respond=lambda args: (0, "namespace/hr", ""))
+    fake.user_rules = True
+    found, _ = effects(fake, state, "kubectl delete namespace hr")
+    assert objects_in(found) == ["Namespace /hr", "PersistentVolumeClaim hr/data"]
+    assert fake.asked == ["DELETE PersistentVolumeClaim hr/data?dryRun=All"]
+    fake.protected = ["PersistentVolumeClaim hr/data"]
+    with pytest.raises(UserRuleBroken):
+        effects(fake, state, "kubectl delete namespace hr")
+
+
+def test_a_command_that_reaches_m3s_own_rules_on_the_copy_stops_the_copy():
+    rule = obj("ValidatingAdmissionPolicy", "m3-rule-keep-claims", namespace="")
+    fake = FakeCopy(respond=lambda args: (0, "validatingadmissionpolicy/m3-rule-keep-claims", ""))
+    fake.user_rules = True
+    with pytest.raises(CopyError, match="rules M3 put on the copy"):
+        effects(fake, state_of(rule), "kubectl delete validatingadmissionpolicy --all")
+
+
+def test_a_refusal_kubectl_had_no_time_to_explain_cant_be_told():
+    before = state_of(deployment("geo", 1))
+    after = state_of(deployment("geo", 2))
+    line = log("POST", "/api/v1/namespaces/hr/pods/geo-1/eviction", 422, "Unprocessable Entity")
+
+    def respond(args):
+        raise subprocess.TimeoutExpired(args, 20, stderr=line.encode())
+
+    fake = FakeCopy(respond=respond, states=[after, before])
+    fake.user_rules = True
+    with pytest.raises(CannotTell, match="HTTP 422 to POST"):
+        effects(fake, before, "kubectl rollout restart deploy -n hr")
 
 
 # The real copy (Linux, with the binaries; skipped otherwise)
