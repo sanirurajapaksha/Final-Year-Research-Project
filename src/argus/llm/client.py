@@ -26,6 +26,7 @@ def complete_json(
     timeout_s: float = 20.0,
     max_tokens: int = 300,
     reasoning: dict | None = None,
+    session_id: str | None = None,
 ) -> tuple[str, dict]:
     """Return (the model's JSON text, token usage) for one prompt.
 
@@ -37,6 +38,10 @@ def complete_json(
     `reasoning` is passed to OpenRouter as is, e.g. {"effort": "low"} or {"enabled": False}: a
     reasoning model can otherwise spend all of max_tokens thinking and return no answer at all.
     Leave it None to send exactly the request this function always sent.
+    `session_id` is sent to OpenRouter as is, so calls of one run can be grouped (and, where the
+    provider supports it, routed to the same cache). None sends nothing.
+    The usage dict is returned exactly as OpenRouter sent it, so cached-token and cost fields
+    come through whenever the reply has them.
     """
     api_key = os.environ.get("ARGUS_LLM_API_KEY", "")
     if not api_key:
@@ -57,6 +62,8 @@ def complete_json(
     }
     if reasoning is not None:
         body["reasoning"] = reasoning
+    if session_id is not None:
+        body["session_id"] = session_id
     request = urllib.request.Request(
         OPENROUTER_URL,
         data=json.dumps(body).encode("utf-8"),
