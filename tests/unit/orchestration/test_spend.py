@@ -1,5 +1,6 @@
 """M4's model client: cost record and run cap, with the model replaced by a fake (no API calls)."""
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -142,3 +143,16 @@ def test_switches_accept_m4_on_and_read_the_cap(monkeypatch):
         monkeypatch.setenv("ARGUS_M4_RUN_CAP", bad)
         with pytest.raises(ValueError):
             read_run_cap()
+
+
+def test_saves_each_prompt_only_when_a_folder_is_set(model, monkeypatch, tmp_path):
+    monkeypatch.delenv("ARGUS_M4_PROMPT_DIR", raising=False)
+    ask(RoutingLLM("some/model", "run-1"))
+    assert not list(tmp_path.iterdir())
+
+    monkeypatch.setenv("ARGUS_M4_PROMPT_DIR", str(tmp_path))
+    ask(RoutingLLM("some/model", "run-2"))
+
+    row = json.loads((tmp_path / "prompts.jsonl").read_text(encoding="utf-8"))
+    assert (row["session_id"], row["task"], row["prompt"]) == ("run-2", "score", "prompt")
+    assert row["schema"] and row["max_tokens"]

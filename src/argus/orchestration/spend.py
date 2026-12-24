@@ -7,10 +7,16 @@ The cap is in OpenRouter credits, as the reply's `usage.cost` is. A call's price
 the call, so the run can pass the cap by at most one call. A reply without a cost stops a capped run,
 because the cap can't be kept without it. A failed or timed-out call returns no usage, so anything
 the provider billed for it is not counted.
+
+With ARGUS_M4_PROMPT_DIR set, every prompt is also saved there, so replay.py can send the same
+questions to other models later. Prompts hold cluster evidence: keep that folder out of git.
 """
 
 import hashlib
+import json
+import os
 from decimal import Decimal
+from pathlib import Path
 
 from argus.diagnosis.ports.base import LLMUnavailable, T
 from argus.diagnosis.ports.openrouter import MAX_TOKENS, TIMEOUT_S, strict_schema
@@ -92,16 +98,18 @@ class RoutingLLM:
             raise LLMUnavailable(f"no prompt for task {task!r}")
         if self.stopped:
             raise LLMUnavailable(f"{task}: {self.stopped}")
-        prompt = template.render(**variables)
+        request = {
+            "prompt": template.render(**variables),
+            "schema": strict_schema(schema),
+            "timeout_s": template.timeout_s or TIMEOUT_S,
+            "max_tokens": template.max_tokens or MAX_TOKENS,
+            "reasoning": template.reasoning,
+        }
+        prompt = request["prompt"]
+        self._save_prompt({"session_id": self.session_id, "task": task} | request)
         self.usage["calls"] += 1
         try:
-            text, record = self.complete(
-                prompt,
-                strict_schema(schema),
-                template.timeout_s or TIMEOUT_S,
-                template.max_tokens or MAX_TOKENS,
-                template.reasoning,
-            )
+            text, record = self.complete(**request)
         except LLMError as exc:
             self.usage["failed"] += 1
             self._keep(task, template.version, prompt, {}, f"error: {exc}", "error")
@@ -120,6 +128,14 @@ class RoutingLLM:
             raise
         self._keep(task, template.version, prompt, record, text, "ok")
         return answer
+
+    def _save_prompt(self, row: dict) -> None:
+        folder = os.environ.get("ARGUS_M4_PROMPT_DIR")
+        if not folder:
+            return
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        with (Path(folder) / "prompts.jsonl").open("a", encoding="utf-8") as file:
+            file.write(json.dumps(row) + "\n")
 
     def _keep(self, task: str, version: str, prompt: str, record: dict, reply, status: str) -> None:
         """One call, in the shape M2's client keeps it (the run log reads it), plus the cost record."""
