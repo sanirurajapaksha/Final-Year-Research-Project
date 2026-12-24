@@ -1,0 +1,142 @@
+"""M4's model client: every call is recorded with what it cost, under a per-run cap (Doc D-19).
+
+RoutingLLM answers M2's LLMClient port, so M2 uses it unchanged. For now every task goes to the one
+low-cost model it is given; escalation to a stronger model is not built.
+
+The cap is in OpenRouter credits, as the reply's `usage.cost` is. A call's price is known only after
+the call, so the run can pass the cap by at most one call. A reply without a cost stops a capped run,
+because the cap can't be kept without it. A failed or timed-out call returns no usage, so anything
+the provider billed for it is not counted.
+"""
+
+import hashlib
+from decimal import Decimal
+
+from argus.diagnosis.ports.base import LLMUnavailable, T
+from argus.diagnosis.ports.openrouter import MAX_TOKENS, TIMEOUT_S, strict_schema
+from argus.diagnosis.prompts import PROMPTS
+from argus.llm.client import LLMError, complete_json
+
+STOPPED = "stopped: budget"
+
+
+class BudgetStop(LLMError):
+    """The run's cost cap does not allow another model call."""
+
+
+def token_record(usage: dict) -> dict:
+    """OpenRouter's usage in SREGym's field names. input_tokens includes cached input."""
+    details = usage.get("prompt_tokens_details") or {}
+    input_tokens = int(usage.get("prompt_tokens") or 0)
+    output_tokens = int(usage.get("completion_tokens") or 0)
+    return {
+        "input_tokens": input_tokens,
+        "cached_input_tokens": int(details.get("cached_tokens") or 0),
+        "cache_creation_input_tokens": int(details.get("cache_write_tokens") or 0),
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+    }
+
+
+class RoutingLLM:
+    """One run's model calls. `run_cap` is in OpenRouter credits; None records without capping."""
+
+    def __init__(self, model: str, session_id: str, run_cap: float | None = None) -> None:
+        if not model:
+            raise ValueError("model must be set")
+        if run_cap is not None and not run_cap > 0:
+            raise ValueError("run_cap must be a positive number of credits")
+        self.model = model
+        self.session_id = session_id
+        self.run_cap = None if run_cap is None else Decimal(str(run_cap))
+        self.spent = Decimal(0)
+        self.stopped = ""  # why the run stopped calling the model; empty while it may call
+        self.usage = {"calls": 0, "failed": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        self.calls: list[dict] = []
+
+    def complete(
+        self,
+        prompt: str,
+        schema: dict,
+        timeout_s: float = TIMEOUT_S,
+        max_tokens: int = MAX_TOKENS,
+        reasoning: dict | None = None,
+    ) -> tuple[str, dict]:
+        """complete_json under the cap. Returns (text, record of tokens and cost)."""
+        if self.stopped:
+            raise BudgetStop(self.stopped)
+        text, usage = complete_json(
+            prompt,
+            schema,
+            self.model,
+            timeout_s,
+            max_tokens,
+            reasoning=reasoning,
+            session_id=self.session_id,
+        )
+        cost = usage.get("cost")
+        record = token_record(usage) | {"cost": cost}
+        if cost is not None:
+            self.spent += Decimal(str(cost))
+        if self.run_cap is not None:
+            if cost is None:
+                self.stopped = f"{STOPPED} (a reply had no cost, so the cap can't be kept)"
+            elif self.spent >= self.run_cap:
+                self.stopped = f"{STOPPED} ({self.spent} of {self.run_cap} credits spent)"
+        return text, record
+
+    def structured(self, task: str, schema: type[T], **variables) -> T:
+        """M2's LLMClient port. A budget stop is LLMUnavailable, so M2 goes on with its rules."""
+        template = PROMPTS.get(task)
+        if template is None:
+            raise LLMUnavailable(f"no prompt for task {task!r}")
+        if self.stopped:
+            raise LLMUnavailable(f"{task}: {self.stopped}")
+        prompt = template.render(**variables)
+        self.usage["calls"] += 1
+        try:
+            text, record = self.complete(
+                prompt,
+                strict_schema(schema),
+                template.timeout_s or TIMEOUT_S,
+                template.max_tokens or MAX_TOKENS,
+                template.reasoning,
+            )
+        except LLMError as exc:
+            self.usage["failed"] += 1
+            self._keep(task, template.version, prompt, {}, f"error: {exc}", "error")
+            raise LLMUnavailable(f"{task}: {exc}") from exc
+        self.usage["prompt_tokens"] += record["input_tokens"]
+        self.usage["completion_tokens"] += record["output_tokens"]
+        if not text:
+            self.usage["failed"] += 1
+            self._keep(task, template.version, prompt, record, text, "empty")
+            raise LLMUnavailable(f"{task}: empty reply, the token budget ran out before the answer")
+        try:
+            answer = schema.model_validate_json(text)
+        except ValueError:
+            self.usage["failed"] += 1
+            self._keep(task, template.version, prompt, record, text, "invalid")
+            raise
+        self._keep(task, template.version, prompt, record, text, "ok")
+        return answer
+
+    def _keep(self, task: str, version: str, prompt: str, record: dict, reply, status: str) -> None:
+        """One call, in the shape M2's client keeps it (the run log reads it), plus the cost record."""
+        usage = {}
+        if record:
+            usage = {"prompt_tokens": record["input_tokens"], "completion_tokens": record["output_tokens"]}
+        self.calls.append(
+            {
+                "task": task,
+                "prompt_version": version,
+                "model": self.model,
+                "session_id": self.session_id,
+                "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16],
+                "prompt_chars": len(prompt),
+                "status": status,
+                "usage": usage,
+                "record": record,  # empty when the call failed: no usage came back
+                "reply": reply,
+            }
+        )

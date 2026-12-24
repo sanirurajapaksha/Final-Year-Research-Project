@@ -10,6 +10,7 @@ The modules are called through their own entry points; none of their code is cha
 
 import os
 import sys
+import uuid
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -22,9 +23,10 @@ from argus.diagnosis.core.config import DiagnosisConfig
 from argus.diagnosis.service import diagnose
 from argus.integrations.sregym import conductor, kube, standins
 from argus.integrations.sregym.runlog import RunLog, open_runlog
-from argus.integrations.sregym.switches import Switches, read_switches
+from argus.integrations.sregym.switches import Switches, read_run_cap, read_switches
 from argus.orchestration.pipeline import process_diagnosis
 from argus.orchestration.service import compress
+from argus.orchestration.spend import RoutingLLM
 from argus.safety.gate import check
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -57,13 +59,19 @@ def diagnosis_text(result: DiagnosisResult) -> str:
 
 
 def model_for_m2(switches: Switches, model: str, log: RunLog):
-    """M2's model client: the rules-only stand-in, or the one fixed model (M4's stand-in router)."""
+    """M2's model client: the rules-only stand-in, or the one fixed model, through M4's client
+    when ARGUS_M4 is on."""
     if not switches.m2:
         return standins.rules_only()
     if not model or not os.environ.get("ARGUS_LLM_API_KEY"):
         note = "ARGUS_M2_USE_LLM is on, but the model or ARGUS_LLM_API_KEY is missing: M2 uses its rules"
         log.write("note", text=note)
         return standins.rules_only()
+    if switches.m4:
+        session_id = os.environ.get("SREGYM_ARTIFACT_ID") or uuid.uuid4().hex
+        cap = read_run_cap()
+        log.write("m4_client", session_id=session_id, run_cap=cap)
+        return RoutingLLM(model, session_id, cap)
     return standins.one_fixed_model(model)
 
 
