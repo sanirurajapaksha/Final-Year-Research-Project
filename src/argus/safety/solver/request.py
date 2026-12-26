@@ -5,15 +5,39 @@
 A rule is checked only for the objects the command touches, by the rule's for_each:
     changed object    everything the command creates, changes or deletes
     deleted object    everything it deletes
-    workload          a Deployment, DaemonSet or other object that runs pods, changed or deleted; the
-                      owner of a deleted pod; a deleted pod that nothing owns
-    service           a Service that selects other pods, or fewer or more, after the command
+    workload          a Deployment, DaemonSet or other object that runs pods, created, changed or deleted;
+                      the owner of a deleted pod; a deleted pod that nothing owns
+    service           a Service the command creates, or one that selects other pods, or fewer or more,
+                      after the command
 
 This is plain Python on JSON. Z3 sees only the numbers and true/false values the facts return.
 """
 
 from argus.safety.effects.cluster_copy import key_of
 from argus.safety.solver import facts, lookups
+
+# The resource types the facts count. If M3 can't read one, its facts would see "none" where there may be
+# some.
+COUNTED = [
+    "pods",
+    "services",
+    "replicationcontrollers",
+    "deployments.apps",
+    "replicasets.apps",
+    "statefulsets.apps",
+    "daemonsets.apps",
+    "poddisruptionbudgets.policy",
+    "horizontalpodautoscalers.autoscaling",
+]
+
+
+def not_counted(unread):
+    """The resource types the facts need and the snapshot couldn't read. If there is one, M3 must block."""
+    names = []
+    for name in COUNTED:
+        if name in unread:
+            names.append(name)
+    return names
 
 
 def request_for(effects, objects, timeout_ms, rules):
@@ -38,7 +62,7 @@ def request_for(effects, objects, timeout_ms, rules):
     for for_each in touched:
         for key in touched[for_each]:
             case = facts.Case(key, by_effect.get(key), by_key, by_effect, deleted, rules)
-            item = {"object": key, "for_each": for_each}
+            item = {"object": key, "for_each": for_each, "created": key not in by_key}
             item["facts"] = answers(facts.FACTS[for_each], case)
             item["notes"] = answers(facts.NOTES.get(for_each, []), case)
             cases.append(item)
@@ -54,12 +78,12 @@ def answers(functions, case):
 
 
 def touched_workloads(effects, by_key):
-    """Workloads the command changes or deletes, and the top workload above each deleted pod. A deleted
-    running pod that nothing owns counts as a workload itself: nothing starts it again."""
+    """Workloads the command creates, changes or deletes, and the top workload above each deleted pod.
+    A deleted running pod that nothing owns counts as a workload itself: nothing starts it again."""
     keys = []
     for effect in effects:
-        obj = by_key.get(effect["object"])
-        if obj is not None and effect["action"] != "created" and lookups.is_workload(obj):
+        obj = lookups.object_of(effect["object"], by_key, effect)
+        if obj is not None and lookups.is_workload(obj):
             add_once(keys, effect["object"])
     for effect in effects:
         obj = by_key.get(effect["object"])
@@ -82,8 +106,11 @@ def add_once(keys, key):
 
 
 def touched_services(by_key, by_effect):
-    """Services whose number of selected pods, or of ready ones, the command changes."""
+    """Services the command creates, or whose number of selected pods, or of ready ones, it changes."""
     keys = []
+    for key in by_effect:
+        if key.startswith("Service ") and key not in by_key:
+            keys.append(key)
     for key in by_key:
         if by_key[key]["kind"] != "Service":
             continue
