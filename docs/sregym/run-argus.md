@@ -85,7 +85,7 @@ M3's model answers are in `m3_llm_outputs.jsonl` in the same folder. They are no
 ## Check that M1 got telemetry
 Before you compare runs with `ARGUS_M1` on and off, look at the `telemetry` line in the run log of the M1-on run:
 - `spans` and `log_records` should not both be 0. If they are, M1 gave M2 nothing and the two runs are the same; Argus also prints a warning.
-- `failed_calls` should be 0 and `out_of_time` false. If not, the `telemetry_call` lines say what failed.
+- `failed_calls` should be 0 and `out_of_time` empty. If not, the `telemetry_call` lines say what failed, and `out_of_time` names the source that ran out of time (`loki` for logs, `jaeger` for traces).
 - `newest_span` should be close to the line's own `time`. M1 only uses spans from the 5 minutes before the collection ended.
 
 Limits to know about: Jaeger's tool gives only the newest 20 traces per service, and Loki's only the newest 100 lines per query, so M1 sees a sample, not everything.

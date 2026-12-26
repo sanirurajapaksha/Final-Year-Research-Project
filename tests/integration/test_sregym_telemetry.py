@@ -184,7 +184,22 @@ def test_slow_traces_leave_time_for_the_logs(tools, log, monkeypatch):
     monkeypatch.setattr(mcp, "call_tool", slow)
     batch = telemetry.collect_telemetry(APP, log)
     assert {record["kind"] for record in batch.records} == {"log", "span"}
-    assert events(log, "telemetry")[0]["out_of_time"] is True
+    assert events(log, "telemetry")[0]["out_of_time"] == ["jaeger"]
+
+
+def test_the_run_log_says_which_source_ran_out_of_time(tools, log, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: clock[0])
+
+    def slow_loki(server, tool, arguments, timeout_s):
+        if server == "loki":
+            clock[0] += telemetry.LOG_BUDGET_S
+        return tools(server, tool, arguments)
+
+    monkeypatch.setattr(mcp, "call_tool", slow_loki)
+    batch = telemetry.collect_telemetry(APP, log)
+    assert {record["kind"] for record in batch.records} == {"log", "span"}
+    assert events(log, "telemetry")[0]["out_of_time"] == ["loki"]
 
 
 def test_a_hanging_loki_leaves_time_for_the_traces(tools, log, monkeypatch):
@@ -205,7 +220,7 @@ def test_no_call_starts_after_the_time_budget(tools, log, monkeypatch):
     monkeypatch.setattr(telemetry, "BUDGET_S", 0.0)
     assert telemetry.collect_telemetry(APP, log).records == []
     assert tools.calls == []
-    assert events(log, "telemetry")[0]["out_of_time"] is True
+    assert events(log, "telemetry")[0]["out_of_time"] == ["jaeger", "loki"]
 
 
 # ---------- traces ----------
@@ -352,7 +367,7 @@ def test_the_loki_filter_drops_ordinary_lines():
     assert not re.search(telemetry.ERROR_FILTER, "GET /hotels 200 in 12ms, 3 results")
 
 
-@pytest.mark.parametrize("zone_minutes", [0, 330, 345, -480])
+@pytest.mark.parametrize("zone_minutes", [0, 330, 60, -480])
 @pytest.mark.parametrize("ago_s", [-60, 0, 30, 600])
 def test_a_log_time_without_a_zone_becomes_utc(zone_minutes, ago_s):
     now = datetime(2026, 12, 26, 10, 0, 0, tzinfo=UTC)
@@ -361,11 +376,13 @@ def test_a_log_time_without_a_zone_becomes_utc(zone_minutes, ago_s):
     assert telemetry.log_time(stamp, now) == logged
 
 
+@pytest.mark.parametrize("zone_minutes", [0, 330, 60, -480])
 @pytest.mark.parametrize("behind_min", [3, 5, 15])
-def test_a_server_clock_that_is_behind_gives_no_future_times(behind_min):
+def test_a_server_clock_that_is_behind_keeps_its_own_time(zone_minutes, behind_min):
     now = datetime(2026, 12, 26, 10, 0, 0, tzinfo=UTC)
     stamped = now - timedelta(minutes=10 + behind_min)
-    assert telemetry.log_time(stamped.strftime("%Y-%m-%d %H:%M:%S"), now) == stamped
+    stamp = (stamped + timedelta(minutes=zone_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    assert telemetry.log_time(stamp, now) == stamped
 
 
 def test_a_line_with_an_impossible_time_is_left_out(tools, log):

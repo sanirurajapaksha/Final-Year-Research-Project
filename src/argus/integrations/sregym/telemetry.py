@@ -40,7 +40,9 @@ CALL_TIMEOUT_S = 60.0
 TRACE_MINUTES = int(DEFAULT_LOOKBACK.total_seconds() // 60)  # M1 uses no span older than this
 LOG_MINUTES = 10  # as far back as M2's own log reads: a crash-looping pod may log only every 5 minutes
 MAX_LOG_ROUNDS = 10
-ZONE_STEP = timedelta(minutes=15)  # every time zone is a multiple of this away from UTC
+# Time zones are a multiple of this away from UTC. A few, like Nepal's, are 15 minutes off that, but steps
+# of 15 minutes would make a clock that is 5 minutes behind look like another zone.
+ZONE_STEP = timedelta(minutes=30)
 CLOCK_SKEW = timedelta(minutes=2)  # how far ahead of ours the server's clock may be
 NEAR_UTC = timedelta(minutes=30)  # the time zones closest to UTC are an hour away from it
 MESSAGE_CHARS = 300  # enough for a wrapped Go error, whose cause comes last
@@ -88,7 +90,7 @@ def collect_telemetry(app: dict, log: RunLog) -> TelemetryBatch:
         log_lines_read=lines_read,
         newest_log=max((record.timestamp for record in logs), default=None),
         failed_calls=tools.failed,
-        out_of_time=tools.out_of_time,
+        out_of_time=sorted(tools.out_of_time),
         seconds=round(time.monotonic() - tools.started, 1),
     )
     return TelemetryBatch(
@@ -117,13 +119,13 @@ class _Tools:
         self.started = time.monotonic()
         self.budget_s = BUDGET_S
         self.failed = 0
-        self.out_of_time = False
+        self.out_of_time: set[str] = set()  # the servers with calls left out for lack of time
 
     def call(self, server: str, tool: str, **arguments) -> str | None:
         """The tool's text, or None when it failed or there was no time left to call it."""
         left = self.budget_s - (time.monotonic() - self.started)
         if left <= 0:
-            self.out_of_time = True
+            self.out_of_time.add(server)
             return None
         text, error = None, ""
         before = time.monotonic()
