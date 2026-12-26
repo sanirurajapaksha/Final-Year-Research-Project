@@ -56,11 +56,13 @@ def used_by_running_pod(case):
     return len(used_by(case)) > 0
 
 
-# ---- for each workload (it runs pods, and the command changes or deletes it or its pods) ----
+# ---- for each workload (it runs pods; the command creates, changes or deletes it, or deletes its pods) ----
 
 
 def replicas_before(case):
-    """pods the workload should have before the command"""
+    """pods the workload should have before the command; 0 if the command creates it"""
+    if case.key not in case.by_key:
+        return 0
     return lookups.pods_wanted(case.by_key[case.key])
 
 
@@ -70,6 +72,8 @@ def replicas_after(case):
         return replicas_before(case)
     if case.effect["action"] == "deleted":
         return 0
+    if case.effect["action"] == "created":
+        return lookups.new_pods_wanted(case.effect["body"], case.by_key)
     for change in case.effect["changes"]:
         if change["field"] == "spec.replicas":
             return lookups.whole_number(change["after"])
@@ -78,7 +82,8 @@ def replicas_after(case):
 
 def minimum(case):
     """the fewest pods it may have: from the rules file or its PodDisruptionBudget, else 1 if it runs pods"""
-    return lookups.min_replicas(case.by_key[case.key], replicas_before(case), case.by_key, case.rules)[0]
+    obj = lookups.object_of(case.key, case.by_key, case.effect)
+    return lookups.min_replicas(obj, replicas_before(case), case.by_key, case.rules)[0]
 
 
 def autoscaler_minimum(case):
@@ -133,7 +138,10 @@ def ready_during(case):
     return {"from": max(0, best - may_stop), "to": best}
 
 
-# ---- for each service (a Service whose pods the command changes) ----
+# ---- for each service (a Service the command creates, or whose pods it changes) ----
+
+# M3 can't count the pods of a new Service without a selector. There can't be fewer than 0.
+ANY_COUNT = {"from": 0, "to": 2**31 - 1}
 
 
 def selected_ready_before(case):
@@ -144,6 +152,8 @@ def selected_ready_before(case):
 def selected_ready_after(case):
     """ready pods the Service sends traffic to, after the command"""
     pods = lookups.pods_selected_after(case.key, case.by_key, case.by_effect)
+    if pods is None:
+        return ANY_COUNT
     return lookups.count_ready(pods, case.by_key)
 
 
@@ -159,7 +169,7 @@ def selected_running_after(case):
     """running pods the Service selects, ready or not, after the command"""
     pods = lookups.pods_selected_after(case.key, case.by_key, case.by_effect)
     if pods is None:
-        return None
+        return ANY_COUNT
     return len(pods)
 
 
@@ -205,7 +215,8 @@ def used_by(case):
 
 def minimum_from(case):
     """Where the minimum comes from."""
-    return lookups.min_replicas(case.by_key[case.key], replicas_before(case), case.by_key, case.rules)[1]
+    obj = lookups.object_of(case.key, case.by_key, case.effect)
+    return lookups.min_replicas(obj, replicas_before(case), case.by_key, case.rules)[1]
 
 
 NOTES = {"deleted object": [used_by], "workload": [minimum_from]}

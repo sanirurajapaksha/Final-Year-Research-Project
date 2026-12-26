@@ -41,13 +41,13 @@ from argus.common.timing import stage_timer
 from argus.contracts.safety import Verdict
 from argus.safety.command import prefilter
 from argus.safety.command.kubectl_ast import ParseError
-from argus.safety.effects.cluster_copy import ClusterCopy
+from argus.safety.effects.cluster_copy import NOISE, ClusterCopy, key_of
 from argus.safety.effects.effects import CannotTell, api_group, effects
 from argus.safety.effects.refresh import refresh
 from argus.safety.effects.user_rules import UserRuleBroken, add_user_rules
 from argus.safety.rules import Rules
 from argus.safety.solver import sandbox
-from argus.safety.solver.request import request_for
+from argus.safety.solver.request import not_counted, request_for
 
 # The copy's working folder. ClusterCopy.start deletes it and makes it again.
 DEFAULT_WORK_DIR = os.path.join(tempfile.gettempdir(), "argus-m3-copy")
@@ -98,7 +98,7 @@ class Verifier:
         try:
             with stage_timer(self.setup_ms, "copy_load"):
                 self.load_errors = copy.load(self.snapshot["objects"])
-                mark_unread_kinds(copy, self.snapshot.get("unread", {}))
+                mark_unread_kinds(copy, NOISE + list(self.snapshot.get("unread", {})))
             if self.rules.policies:
                 with stage_timer(self.setup_ms, "copy_rules"):
                     add_user_rules(copy, self.rules.policies)
@@ -156,7 +156,8 @@ class Verifier:
         # Step 1: what the command would change, worked out on the copy.
         try:
             with stage_timer(timings, "effects"):
-                found, note = effects(self.copy, self.state, command)
+                missing = not_on_copy(self.snapshot["objects"], self.state)
+                found, note = effects(self.copy, self.state, command, missing)
         except UserRuleBroken as error:
             verdict = _block(command, "breaks a user's rule: " + str(error), "effects", timings)
             verdict.violated_invariants = ["user rule " + name for name in error.names]
@@ -173,6 +174,10 @@ class Verifier:
         shown = redacted(found)
 
         # Step 2: the facts each rule needs, from the effects and the snapshot.
+        blind = not_counted(self.snapshot.get("unread", {}))
+        if found and blind:
+            reason = "can't check the rules: M3 couldn't read " + ", ".join(blind) + " on the cluster"
+            return _block(command, reason, "facts", timings, shown)
         try:
             with stage_timer(timings, "facts"):
                 timeout_ms = sandbox.z3_timeout_ms(self.solver_timeout_s)
@@ -254,9 +259,20 @@ def reason_for(result: dict[str, Any], note: str) -> str:
     return text
 
 
-def mark_unread_kinds(copy: ClusterCopy, unread: dict[str, str]) -> None:
-    """Kinds the snapshot couldn't read are missing from the copy, so "not found" there proves
-    nothing. Mark them incomplete; effects.check_refusals then can't tell, and M3 blocks."""
+def not_on_copy(objects: list[dict[str, Any]], state: dict[str, Any]) -> dict[str, Any]:
+    """The snapshot's objects that the copy doesn't hold, by key. The copy refused them, or a pod serves
+    them (e.g. a webhook)."""
+    missing = {}
+    for obj in objects:
+        if key_of(obj) not in state:
+            missing[key_of(obj)] = obj
+    return missing
+
+
+def mark_unread_kinds(copy: ClusterCopy, unread: list[str]) -> None:
+    """Resource types the snapshot doesn't hold (M3 couldn't read them, or skips them) are missing from
+    the copy. So "not found" and an empty search prove nothing there. Mark their kinds incomplete;
+    effects.check_refusals and check_searches then can't tell, and M3 blocks."""
     for key in copy.api_paths:
         api_version, kind = key.split(" ")
         resource = copy.api_paths[key][0]

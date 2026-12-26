@@ -157,6 +157,15 @@ def users_of_volume(key, by_key, deleted):
 # ---- workloads ----
 
 
+def object_of(key, by_key, effect):
+    """The object before the command, or the new object if the command creates it."""
+    if key in by_key:
+        return by_key[key]
+    if effect is None:
+        return None
+    return effect.get("body")
+
+
 def is_workload(obj):
     """An object that runs copies of a pod: a number of them (Deployment, StatefulSet, ReplicaSet, ...)
     or one on each node (DaemonSet)."""
@@ -193,6 +202,17 @@ def pods_wanted(obj):
     if obj["kind"] == "DaemonSet":
         return whole_number(obj.get("status", {}).get("desiredNumberScheduled"))
     return whole_number(obj["spec"].get("replicas"))
+
+
+def new_pods_wanted(obj, by_key):
+    """How many pods a new workload will have. A DaemonSet: at most one on each node."""
+    if obj["kind"] != "DaemonSet":
+        return pods_wanted(obj)
+    nodes = 0
+    for key in by_key:
+        if by_key[key]["kind"] == "Node":
+            nodes = nodes + 1
+    return {"from": 0, "to": nodes}
 
 
 def ready_pods(key, by_key):
@@ -392,8 +412,10 @@ def daemon_set_unavailable(strategy, replicas):
 
 
 def pods_selected_before(key, by_key):
-    """The keys of the running pods a Service selects before the command. None if it has no selector:
-    its addresses are then set by hand, and M3 can't count them."""
+    """The keys of the running pods a Service selects before the command: none if the command creates it.
+    None if it has no selector: its addresses are then set by hand, and M3 can't count them."""
+    if key not in by_key:
+        return []
     selector = by_key[key]["spec"].get("selector", {})
     if not selector:
         return None
@@ -408,14 +430,15 @@ def pods_selected_after(key, by_key, by_effect):
     """The same after the command: none if it deletes the Service. None (M3 can't count them) if the
     Service had no selector and still has none."""
     effect = by_effect.get(key)
-    before = by_key[key]["spec"].get("selector", {})
+    service = object_of(key, by_key, effect)
+    before = service["spec"].get("selector", {})
     after = map_after(before, effect, "spec.selector")
     if effect is not None and effect["action"] == "deleted":
         return []
     if not before and not after:
         return None
     selected = []
-    for pod_key in running_pods(by_key[key]["metadata"]["namespace"], by_key):
+    for pod_key in running_pods(service["metadata"]["namespace"], by_key):
         if gone_for_good(pod_key, by_key, by_effect):
             continue
         if matches(after, pod_labels_after(pod_key, by_key, by_effect)):

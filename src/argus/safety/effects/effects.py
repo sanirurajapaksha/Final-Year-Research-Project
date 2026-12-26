@@ -19,6 +19,9 @@ Then four delete rules add what the real cluster's controllers would delete (add
 A refusal (the command fails on the copy) counts as "no change" only when the real cluster would
 refuse in the same way (check_refusals). Otherwise CannotTell is raised, and M3 blocks the command.
 
+The copy may not hold every object: M3 couldn't read a kind, or the copy refused some objects. A command
+that searches such a kind (--all, a label, drain) may miss some, so that is CannotTell too (check_searches).
+
 The user's own rules are on the copy too (user_rules.py). If its API server refuses any part of the
 command, or a deletion the delete rules add, because of one, UserRuleBroken is raised: M3 blocks.
 """
@@ -29,7 +32,7 @@ from copy import deepcopy
 
 from argus.safety.command import kubectl_ast, prefilter
 from argus.safety.command.kubectl_grammar import COMMANDS
-from argus.safety.effects.cluster_copy import TOKEN, CopyError, clean, json_objects, key_of
+from argus.safety.effects.cluster_copy import LAST_KINDS, TOKEN, CopyError, clean, json_objects, key_of
 from argus.safety.effects.user_rules import PREFIX, PROBE, check_answer
 
 # Commands that change the cluster although kubectl has no --dry-run for them (kubectl v1.32.5).
@@ -71,10 +74,11 @@ class CannotTell(Exception):
     """The copy can't tell what the command would change. M3 blocks the command (fail-closed)."""
 
 
-def effects(copy, state, command):
+def effects(copy, state, command, missing=None):
     """What `command` would change on the real cluster, worked out on `copy` (a loaded ClusterCopy).
 
     `state` is the copy's whole state (copy.state()). After a real run the copy is put back to it.
+    `missing` has the cluster's objects that aren't on the copy, by key; the delete rules need them too.
     Returns (effects, note). Raises kubectl_ast.ParseError if kubectl wouldn't accept the command,
     UserRuleBroken if it breaks a rule the user wrote, CannotTell if the copy can't tell its effect,
     and CopyError if the copy itself fails.
@@ -99,7 +103,9 @@ def effects(copy, state, command):
     if found is None:
         found, note = real_run(copy, state, words)
     orphan = ast.flags.get("cascade") in ["orphan", "false"]
-    add_deletions(found, state, orphan)
+    everything = dict(state)
+    everything.update(missing or {})
+    add_deletions(found, everything, orphan)
     if copy.user_rules:
         check_own_rules(found)
         check_deletions(copy, found, state)
@@ -120,6 +126,10 @@ def check_deletions(copy, found, state):
     but the real cluster would do it. A server dry-run, so nothing is deleted."""
     for effect in found:
         if effect["action"] == "deleted" and "because" in effect:
+            if effect["object"] not in state:
+                raise CannotTell(
+                    "the copy doesn't hold " + effect["object"] + " to ask the user's rules about it"
+                )
             path = copy.object_uri(state[effect["object"]], True) + "?dryRun=All"
             _status, answer = copy.api("DELETE", path, token=TOKEN)
             check_answer(answer.get("message", ""))
@@ -142,6 +152,7 @@ def dry_run(copy, state, words):
     check_answer(proc.stderr)
     if proc.returncode != 0:
         return None
+    check_searches(copy, proc.stderr)
     check_refusals(copy, proc)
     found = []
     for obj in json_objects(proc.stdout):
@@ -168,6 +179,7 @@ def delete_dry_run(copy, state, ast, words):
     check_answer(proc.stderr)
     if proc.returncode != 0:
         return None
+    check_searches(copy, proc.stderr)
     check_refusals(copy, proc)
     namespace = ast.flags.get("namespace")
     if ast.flags.get("all-namespaces") == "true":
@@ -217,6 +229,7 @@ def real_run(copy, state, words):
     if found:
         restore(copy, state, after)
     check_answer(log)
+    check_searches(copy, log)
     if proc is None and copy.user_rules:
         check_unexplained_refusals(log)
     if proc is not None:
@@ -233,6 +246,15 @@ def check_unexplained_refusals(log):
     for status, method, url in refused_requests(log):
         if status not in [404, 409, 429]:
             raise CannotTell("the copy answered HTTP " + str(status) + " to " + method + " " + url)
+
+
+def check_searches(copy, log):
+    """A command that searches (--all, a label, drain) finds only what the copy holds. If the copy doesn't
+    hold every object of that kind, the search may have missed some, so CannotTell."""
+    for _status, method, url in requests_in(log):
+        kind = kind_of(copy, url)
+        if method == "GET" and kind in copy.incomplete_kinds and not names_an_object(url):
+            raise CannotTell("the copy doesn't hold every " + kind + ", so a search may miss some")
 
 
 def check_refusals(copy, proc):
@@ -273,24 +295,47 @@ def check_refusals(copy, proc):
 
 
 def refused_requests(log):
-    """(HTTP status, method, URL) of each request answered with an error, from kubectl's -v=6 log.
-    A log line: '... round_trippers.go:560] GET https://... 404 Not Found in 4 milliseconds'."""
+    """The requests that were answered with an error."""
     refused = []
+    for status, method, url in requests_in(log):
+        if status >= 400:
+            refused.append((status, method, url))
+    return refused
+
+
+def requests_in(log):
+    """(HTTP status, method, URL) of each request in kubectl's -v=6 log.
+    A log line: '... round_trippers.go:560] GET https://... 404 Not Found in 4 milliseconds'."""
+    found = []
     for line in log.splitlines():
         if "round_trippers" not in line:
             continue
         words = line.split()
         for i in range(1, len(words) - 1):
             if words[i].startswith("https://") and words[i + 1].isdigit():
-                status = int(words[i + 1])
-                if status >= 400:
-                    refused.append((status, words[i - 1], words[i]))
-    return refused
+                found.append((int(words[i + 1]), words[i - 1], words[i]))
+    return found
 
 
 def kind_of(copy, url):
     """The kind a request URL is about, e.g. .../apis/apps/v1/namespaces/hr/deployments/geo → Deployment.
     None if the URL names no resource the copy serves."""
+    group, resource, _name = url_parts(url)
+    for key in copy.api_paths:
+        api_version, kind = key.split(" ")
+        if api_group(api_version) == group and copy.api_paths[key][0] == resource:
+            return kind
+    return None
+
+
+def names_an_object(url):
+    """The request is about one object by name, not a search. kubectl can also give the name as a filter."""
+    return url_parts(url)[2] != "" or "fieldSelector=metadata.name" in url
+
+
+def url_parts(url):
+    """(API group, resource, object name) of a request URL; "" for a part it doesn't have.
+    .../apis/apps/v1/namespaces/hr/deployments/geo -> ("apps", "deployments", "geo")"""
     parts = url.split("?")[0].split("/")[3:]  # drop "https:", "" and "127.0.0.1:port"
     if len(parts) >= 2 and parts[0] == "api":
         group = ""
@@ -299,18 +344,14 @@ def kind_of(copy, url):
         group = parts[1]
         rest = parts[3:]
     else:
-        return None
+        return "", "", ""
     if len(rest) >= 3 and rest[0] == "namespaces":
-        resource = rest[2]
-    elif len(rest) >= 1:
-        resource = rest[0]
-    else:
-        return None
-    for key in copy.api_paths:
-        api_version, kind = key.split(" ")
-        if api_group(api_version) == group and copy.api_paths[key][0] == resource:
-            return kind
-    return None
+        rest = rest[2:]
+    if len(rest) == 0:
+        return group, "", ""
+    if len(rest) == 1:
+        return group, rest[0], ""
+    return group, rest[0], rest[1]
 
 
 def add_deletions(found, state, orphan):
@@ -457,10 +498,17 @@ def deleted_owner(obj, by_key):
 
 def restore(copy, before, after):
     """Put the copy back to `before` after a real run. Raises CopyError if it can't."""
+    limits = []
+    for obj in before.values():
+        if obj["kind"] in LAST_KINDS:
+            copy.delete(obj)  # else it could refuse a pod that is put back
+            limits.append(obj)
     for key in after:
         if key not in before:
             copy.delete(after[key])
     for key in before:
+        if before[key]["kind"] in LAST_KINDS:
+            continue
         if key not in after:
             copy.create_one(before[key], {})
         elif changes_between(before[key], after[key]):
@@ -473,6 +521,8 @@ def restore(copy, before, after):
                 copy.replace(clean(before[key]), "")
                 if "status" in before[key]:
                     copy.replace(before[key], "/status")
+    for obj in limits:
+        copy.create_one(obj, {})
     # Some changes can't be replaced back (e.g. an approved CSR): delete and create those again.
     now = copy.state()
     leftover = diff_states(before, now)

@@ -13,6 +13,7 @@ from argus.safety.effects.cluster_copy import (
     KEPT_AS_ON_COPY,
     CopyError,
     clean,
+    keep_job_labels,
     key_of,
     owner_keys,
     served_by_a_pod,
@@ -122,6 +123,7 @@ def first_problem(before, now, written, deleted):
 def comparable(obj):
     """An object without what the copy sets by itself (ids, versions, times). The status stays."""
     result = clean(obj)
+    keep_job_labels(result)  # as on the copy
     if "status" in obj:
         result["status"] = obj["status"]
     for ref in result["metadata"].get("ownerReferences", []):

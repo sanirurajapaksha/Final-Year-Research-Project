@@ -14,8 +14,10 @@ import copy
 import http.client
 import json
 import os
+import secrets
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import time
@@ -66,6 +68,10 @@ KEPT_AS_ON_COPY = [
 # Loaded before everything else: other objects live in a namespace or are of a custom kind.
 FIRST_KINDS = ["Namespace", "CustomResourceDefinition"]
 
+# Loaded after everything else: they refuse or change new pods, and the snapshot's pods already exist.
+# (A quota loaded before the pods also counts them twice: its "used" number already includes them.)
+LAST_KINDS = ["ResourceQuota", "LimitRange"]
+
 # Secrets are read as namespace, name, type and service-account name only; their data is never read.
 SECRET_FIELDS = (
     r'{range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.type}{"\t"}'
@@ -74,9 +80,10 @@ SECRET_FIELDS = (
 
 # The copy's two admin users. Commands run as m3-copy. M3's own writes (loading the copy, putting it
 # back) go as LOADER, so the user's rules can leave them alone (user_rules.py).
-TOKEN = "m3-copy-token"
+# The tokens are new for each program, so a copy that another program started refuses our requests.
+TOKEN = secrets.token_hex(16)
 LOADER = "m3-loader"
-LOADER_TOKEN = "m3-loader-token"
+LOADER_TOKEN = secrets.token_hex(16)
 
 # kube-apiserver closes a connection that was idle for a while, so an older one is not used again.
 IDLE_LIMIT_S = 30
@@ -100,6 +107,16 @@ def clean(obj):
         meta.pop(field, None)
     result.pop("status", None)
     return result
+
+
+def keep_job_labels(body):
+    """Let the copy take a Job as the real cluster made it. Changes `body`.
+
+    A Job's pods carry labels with the Job's uid, written by the API server. The copy gives the Job a
+    new uid, so it would refuse the old labels. `manualSelector` tells it to accept them as they are.
+    """
+    if body["kind"] == "Job" and body["apiVersion"] == "batch/v1":
+        body["spec"]["manualSelector"] = True
 
 
 def json_objects(text):
@@ -288,7 +305,7 @@ class ClusterCopy:
         bin_dir,
         work_dir,
         kubectl_path="kubectl",
-        port=16443,
+        port=26443,
         etcd_port=12379,
         service_range="10.96.0.0/16",
         namespace="default",
@@ -301,6 +318,7 @@ class ClusterCopy:
         self.kubectl_path = kubectl_path
         self.server = "https://127.0.0.1:" + str(port)
         self.port = port
+        self.etcd_port = etcd_port
         self.etcd_client = "http://127.0.0.1:" + str(etcd_port)
         self.etcd_peer = "http://127.0.0.1:" + str(etcd_port + 1)
         self.service_range = service_range
@@ -377,6 +395,7 @@ class ClusterCopy:
                 raise CopyError(name + " not found in " + self.bin_dir)
         started = time.perf_counter()
         self._stop_leftover()
+        self._check_ports_are_free()
         shutil.rmtree(self.work_dir, ignore_errors=True)
         os.makedirs(self.work_dir + "/home")
         os.makedirs(self.work_dir + "/certs")
@@ -465,6 +484,14 @@ class ClusterCopy:
                 if not runs_from(pid, self.work_dir):
                     break
                 time.sleep(0.1)
+
+    def _check_ports_are_free(self):
+        """Raises CopyError if something already listens on the copy's ports. Another copy there could
+        answer in place of this one, and M3 would then check commands on the wrong cluster state."""
+        for port in [self.port, self.etcd_port, self.etcd_port + 1]:
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)) == 0:
+                    raise CopyError("port " + str(port) + " is in use; is another M3 running?")
 
     def _write_keys_and_kubeconfig(self):
         """The service-account key pair, the copy's two admin tokens, and a kubeconfig for commands."""
@@ -591,6 +618,7 @@ class ClusterCopy:
           server refuse new pods).
         - If the API server changes an object while creating it (e.g. it taints every new Node
           "not-ready" until a kubelet reports), the snapshot's version is put back.
+        - A Job keeps its real labels (keep_job_labels).
         - Objects served by a pod (webhooks, aggregated APIs) are not copied, and the API
           server's own address objects (KEPT_AS_ON_COPY) are left as the copy has them.
         - Kinds with an error or a skipped object are marked incomplete.
@@ -598,6 +626,7 @@ class ClusterCopy:
         self.read_api_paths()
         first = []
         rest = []
+        last = []
         errors = []
         for obj in objects:
             if served_by_a_pod(obj):
@@ -607,6 +636,8 @@ class ClusterCopy:
                 continue
             elif obj["kind"] in FIRST_KINDS:
                 first.append(obj)
+            elif obj["kind"] in LAST_KINDS:
+                last.append(obj)
             else:
                 rest.append(obj)
         new_uids = {}
@@ -618,6 +649,7 @@ class ClusterCopy:
                 self.read_api_paths()
                 break
         errors.extend(self.create_in_rounds(rest, new_uids))
+        errors.extend(self.create_in_rounds(last, new_uids))
         return errors
 
     def create_in_rounds(self, objects, new_uids):
@@ -660,6 +692,7 @@ class ClusterCopy:
         Returns "" or the error.
         Also used to put an object back after a command ran on the copy (new_uids is then {})."""
         body = clean(obj)
+        keep_job_labels(body)
         refs = body["metadata"].get("ownerReferences", [])
         candidates_per_ref = owner_keys(body)
         for index in range(len(refs)):
