@@ -14,8 +14,10 @@ import copy
 import http.client
 import json
 import os
+import secrets
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import time
@@ -78,9 +80,10 @@ SECRET_FIELDS = (
 
 # The copy's two admin users. Commands run as m3-copy. M3's own writes (loading the copy, putting it
 # back) go as LOADER, so the user's rules can leave them alone (user_rules.py).
-TOKEN = "m3-copy-token"
+# The tokens are new for each program, so a copy that another program started refuses our requests.
+TOKEN = secrets.token_hex(16)
 LOADER = "m3-loader"
-LOADER_TOKEN = "m3-loader-token"
+LOADER_TOKEN = secrets.token_hex(16)
 
 # kube-apiserver closes a connection that was idle for a while, so an older one is not used again.
 IDLE_LIMIT_S = 30
@@ -315,6 +318,7 @@ class ClusterCopy:
         self.kubectl_path = kubectl_path
         self.server = "https://127.0.0.1:" + str(port)
         self.port = port
+        self.etcd_port = etcd_port
         self.etcd_client = "http://127.0.0.1:" + str(etcd_port)
         self.etcd_peer = "http://127.0.0.1:" + str(etcd_port + 1)
         self.service_range = service_range
@@ -391,6 +395,7 @@ class ClusterCopy:
                 raise CopyError(name + " not found in " + self.bin_dir)
         started = time.perf_counter()
         self._stop_leftover()
+        self._check_ports_are_free()
         shutil.rmtree(self.work_dir, ignore_errors=True)
         os.makedirs(self.work_dir + "/home")
         os.makedirs(self.work_dir + "/certs")
@@ -479,6 +484,14 @@ class ClusterCopy:
                 if not runs_from(pid, self.work_dir):
                     break
                 time.sleep(0.1)
+
+    def _check_ports_are_free(self):
+        """Raises CopyError if something already listens on the copy's ports. Another copy there could
+        answer in place of this one, and M3 would then check commands on the wrong cluster state."""
+        for port in [self.port, self.etcd_port, self.etcd_port + 1]:
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)) == 0:
+                    raise CopyError("port " + str(port) + " is in use; is another M3 running?")
 
     def _write_keys_and_kubeconfig(self):
         """The service-account key pair, the copy's two admin tokens, and a kubeconfig for commands."""

@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -208,6 +209,17 @@ def test_flags_after_a_double_dash_belong_to_the_containers_command(monkeypatch)
 def test_start_fails_closed_when_the_binaries_are_missing(tmp_path):
     with pytest.raises(CopyError, match="not found"):
         ClusterCopy(str(tmp_path / "no-bin"), str(tmp_path / "work")).start()
+
+
+def test_start_refuses_a_port_that_is_in_use(tmp_path):
+    for name in ["etcd", "kube-apiserver"]:
+        (tmp_path / name).write_text("")
+    with socket.socket() as other_program:
+        other_program.bind(("127.0.0.1", 0))
+        other_program.listen()
+        port = other_program.getsockname()[1]
+        with pytest.raises(CopyError, match="port " + str(port) + " is in use"):
+            ClusterCopy(str(tmp_path), str(tmp_path / "work"), port=port).start()
 
 
 # Loading: owners first, retries, put-backs, status

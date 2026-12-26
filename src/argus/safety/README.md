@@ -15,7 +15,7 @@
 The copy needs Linux (WSL works) and the `kube-apiserver` and `etcd` binaries (v1.32.5 tested), in the folder `copy_bin`, `--copy-bin` or `ARGUS_M3_COPY_BIN`. Its working folder (`ARGUS_M3_COPY_WORK`, default `argus-m3-copy` in the temp folder) is deleted and made again on every start.
 
 **The running copy.** Before each command the copy is brought up to date with the new snapshot: only the objects that changed are deleted, replaced or created. Then the whole copy is checked. If anything is wrong, or the copy died, a new copy is started; if that fails too, the command is blocked.
-- One program at a time per working folder and machine: the ports are fixed (26443, 12379, 12380). A second program is blocked with the reason "another M3 is using the copy".
+- One program at a time per working folder and machine: the ports are fixed (26443, 12379, 12380). A second program is blocked with the reason "another M3 is using the copy", or "port ... is in use" if its folder is another one.
 - One command at a time: not safe for threads.
 - If the program is killed, its copy keeps running until the next start in the same folder, which stops it.
 
