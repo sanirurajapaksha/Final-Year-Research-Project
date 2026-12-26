@@ -24,6 +24,7 @@ from argus.diagnosis.service import diagnose
 from argus.integrations.sregym import conductor, kube, standins
 from argus.integrations.sregym.runlog import RunLog, open_runlog
 from argus.integrations.sregym.switches import Switches, read_run_cap, read_switches
+from argus.integrations.sregym.telemetry import collect_telemetry
 from argus.orchestration.pipeline import process_diagnosis
 from argus.orchestration.service import compress
 from argus.orchestration.spend import RoutingLLM
@@ -113,6 +114,27 @@ class M2Seam:
         return result
 
 
+def context_from_m1(switches: Switches, app: dict, log: RunLog) -> SemanticContext:
+    """Telemetry -> M4 compress -> M1 context. With M1 off nothing is collected: only M1 reads it."""
+    if not switches.m1:
+        context = standins.empty_context()
+        log.write("context", records=0, compressed_bytes=0, context=context.model_dump(mode="json"))
+        return context
+    batch = collect_telemetry(app, log)
+    compressed = compress(batch)
+    context = build_context(compressed)
+    log.write(
+        "context",
+        records=len(batch.records),
+        compressed_bytes=compressed.compressed_size,
+        context=context.model_dump(mode="json"),
+    )
+    say(f"M1: {len(batch.records)} records, {len(context.kept_signals)} signals kept. {context.notes}")
+    if not batch.records:
+        say("WARNING: M1 is on but got no telemetry, so this run is no different from one with M1 off")
+    return context
+
+
 def fix_rounds(context, diagnosis, gate, executor, m2: M2Seam, max_rounds: int, log: RunLog) -> None:
     """The mitigation's fix rounds: the stand-in for M4's round rules.
 
@@ -174,19 +196,7 @@ def run(switches: Switches, log: RunLog) -> int:
     m2 = M2Seam(config, model_for_m2(switches, model, log), reads, log)
     gate = gate_for_m3(switches, settings)
 
-    # Telemetry -> M4 compress -> M1 context
-    batch = standins.collect_telemetry(app)
-    compressed = compress(batch)
-    if switches.m1:
-        context = build_context(compressed)
-    else:
-        context = standins.empty_context()
-    log.write(
-        "context",
-        records=len(batch.records),
-        compressed_bytes=compressed.compressed_size,
-        context=context.model_dump(mode="json"),
-    )
+    context = context_from_m1(switches, app, log)
 
     # M2 diagnoses; the same result starts the mitigation
     result = m2(context)

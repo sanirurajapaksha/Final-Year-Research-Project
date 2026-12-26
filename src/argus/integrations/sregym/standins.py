@@ -1,23 +1,11 @@
 """Stand-ins: what Argus uses at a module's seam while that module's switch is off.
 
 Each one does the least that lets a run go on, and says so in what it returns.
-collect_telemetry is the exception: it is where M1's live collection plugs in.
 """
 
-from datetime import UTC, datetime
-
-from argus.contracts import GateDecision, ProposedAction, SafetyVerdict, SemanticContext, TelemetryBatch
+from argus.contracts import GateDecision, ProposedAction, SafetyVerdict, SemanticContext
 from argus.diagnosis.ports.fakes import NoLLM
 from argus.diagnosis.ports.openrouter import OpenRouterLLM
-
-
-def collect_telemetry(app: dict) -> TelemetryBatch:
-    """The problem's telemetry as contract records; M4 compresses it, then M1 reads it.
-
-    For now an empty batch. M1's live collection plugs in here: metrics, logs, traces and cluster
-    state for app["namespace"].
-    """
-    return TelemetryBatch(source="sregym", collected_at=datetime.now(UTC), records=[])
 
 
 def empty_context() -> SemanticContext:

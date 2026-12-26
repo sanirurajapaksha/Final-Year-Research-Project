@@ -1,0 +1,318 @@
+"""M1's live telemetry under SREGym: what the tools print becomes contract records that M1 can use.
+
+The replies are hand-written in the format of SREGym's own tools (mcp_server/jaeger_server.py and
+loki_server.py): a printed Python list of Jaeger traces, and "[time] [labels] line" text from Loki.
+The incident is synthetic: geo can't reach its database, so search and frontend fail too.
+"""
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from argus.context.service import build_context
+from argus.contracts import Span, SpanKind
+from argus.diagnosis.loop.logs import FAILURES
+from argus.integrations.sregym import agent, mcp, telemetry
+from argus.integrations.sregym.runlog import RunLog
+from argus.integrations.sregym.switches import Switches
+from argus.orchestration.service import compress
+
+APP = {"app_name": "Hotel Reservation", "namespace": "hotel-reservation"}
+GEO_POD, SEARCH_POD = "geo-6b8d7f9c5-x2k4p", "search-7c9f8d6b4-q8w7z"
+DB_ERROR = "geo: no reachable servers: dial tcp 10.96.0.20:27017: connect: connection refused"
+
+
+def microseconds(when: datetime) -> int:
+    return int(when.timestamp() * 1_000_000)
+
+
+def jaeger_span(span_id, process, parent=None, kind="server", error=False, **tags):
+    raw = {
+        "traceID": "t1",
+        "spanID": span_id,
+        "operationName": f"op-{span_id}",
+        "references": [],
+        "startTime": microseconds(datetime.now(UTC) - timedelta(seconds=1)),
+        "duration": 2500,
+        "tags": [{"key": "span.kind", "type": "string", "value": kind}],
+        "logs": [],
+        "processID": process,
+        "warnings": None,
+    }
+    if parent:
+        raw["references"] = [{"refType": "CHILD_OF", "traceID": "t1", "spanID": parent}]
+    if error:
+        raw["tags"].append({"key": "error", "type": "bool", "value": True})
+    raw["tags"] += [{"key": key.replace("__", "."), "value": value} for key, value in tags.items()]
+    return raw
+
+
+def failed_trace():
+    names = {"p0": "load-generator", "p1": "frontend", "p2": "search", "p3": "geo"}
+    return {
+        "traceID": "t1",
+        "processes": {key: {"serviceName": name, "tags": []} for key, name in names.items()},
+        "spans": [
+            jaeger_span("s0", "p0", kind="client"),
+            jaeger_span("s1", "p1", "s0", error=True, http__status_code=500),
+            jaeger_span("s2", "p2", "s1", error=True),
+            jaeger_span("s3", "p3", "s2", error=True),
+        ],
+    }
+
+
+def loki_line(pod, text, ago_s=30):
+    when = (datetime.now(UTC) - timedelta(seconds=ago_s)).strftime("%Y-%m-%d %H:%M:%S")
+    return f"[{when}] [app=hotel, namespace=hotel-reservation, pod={pod}, stream=stderr] {text}"
+
+
+class Tools:
+    """Stands in for mcp.call_tool. Loki answers like the real one: only pods the query doesn't exclude."""
+
+    def __init__(self):
+        self.calls = []
+        services = ["load-generator", "jaeger-all-in-one", "search", "geo", "frontend"]
+        self.jaeger = {"get_services": str(services)}
+        self.traces = str([failed_trace()])
+        self.lines = [(GEO_POD, loki_line(GEO_POD, f"ERROR {DB_ERROR}"))]
+        self.fail = {}
+
+    def __call__(self, server, tool, arguments, timeout_s=60.0):
+        self.calls.append((server, tool, arguments))
+        if server in self.fail:
+            raise mcp.McpError(self.fail[server])
+        if tool == "get_traces":
+            return self.traces
+        if server == "jaeger":
+            return self.jaeger[tool]
+        excluded = re.search(r'pod!~"([^"]*)"', arguments["query"])
+        hidden = excluded.group(1).split("|") if excluded else []
+        lines = [line for pod, line in self.lines if pod not in hidden][:100]  # the tool's limit
+        return "\n".join(lines) or "No logs found matching the query."
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    fake = Tools()
+    monkeypatch.setattr(mcp, "call_tool", fake)
+    return fake
+
+
+@pytest.fixture
+def log(tmp_path):
+    run_log = RunLog(tmp_path / "argus_runlog.jsonl")
+    yield run_log
+    run_log.close()
+
+
+def events(log, name):
+    lines = [json.loads(line) for line in log.path.read_text(encoding="utf-8").splitlines()]
+    return [line for line in lines if line["event"] == name]
+
+
+def logs_in(batch):
+    return [record for record in batch.records if record["kind"] == "log"]
+
+
+# ---------- the whole way into M1 ----------
+
+
+def test_m1_finds_the_failing_path_and_keeps_the_error(tools, log):
+    context = build_context(compress(telemetry.collect_telemetry(APP, log)))
+    assert context.failing_services == ["frontend", "geo", "search"]
+    assert sorted(context.dependencies) == [("frontend", "search"), ("search", "geo")]
+    assert context.entry_point == "frontend"  # not the load generator, which isn't part of the app
+    assert context.symptoms == ["frontend op-s1 failed (HTTP 500)"]
+    assert [(signal.service, signal.name) for signal in context.kept_signals] == [("geo", "log_error")]
+    assert "connection refused" in context.kept_signals[0].evidence
+
+
+def test_every_span_is_inside_m1s_window(tools, log):
+    batch = telemetry.collect_telemetry(APP, log)
+    starts = [datetime.fromisoformat(r["start_time"]) for r in batch.records if r["kind"] == "span"]
+    assert batch.alert_time.tzinfo is not None
+    assert len(starts) == 3  # one trace, though three services returned it
+    assert all(batch.alert_time - timedelta(minutes=5) <= start <= batch.alert_time for start in starts)
+
+
+def test_the_agent_collects_only_when_m1_is_on(tools, log):
+    switches = Switches(m1=True, m2=False, m3=True, m4=False, apply_fixes=False)
+    assert agent.context_from_m1(switches, APP, log).kept_signals
+    tools.calls.clear()
+    off = Switches(m1=False, m2=False, m3=True, m4=False, apply_fixes=False)
+    context = agent.context_from_m1(off, APP, log)
+    assert context.kept_signals == [] and tools.calls == []
+
+
+# ---------- when a source fails ----------
+
+
+def test_logs_still_arrive_without_jaeger(tools, log):
+    tools.fail = {"jaeger": "connection refused"}
+    batch = telemetry.collect_telemetry(APP, log)
+    assert [record["kind"] for record in batch.records] == ["log"]
+    assert events(log, "telemetry")[0]["failed_calls"] == 1
+    assert events(log, "telemetry_call")[0]["error"] == "connection refused"
+
+
+def test_nothing_collected_is_said_out_loud(tools, log, capsys):
+    tools.fail = {"jaeger": "down", "loki": "down"}
+    switches = Switches(m1=True, m2=False, m3=True, m4=False, apply_fixes=False)
+    assert agent.context_from_m1(switches, APP, log).kept_signals == []
+    assert "WARNING: M1 is on but got no telemetry" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reply", ["[ob_mcp] Error querying get_services: 503", "[1, 2", "{'a': 1}", "f()"])
+def test_a_bad_jaeger_reply_counts_as_a_failure(tools, log, reply):
+    tools.jaeger["get_services"] = reply
+    telemetry.collect_telemetry(APP, log)
+    assert events(log, "telemetry")[0]["failed_calls"] == 1
+
+
+def test_no_call_starts_after_the_time_budget(tools, log, monkeypatch):
+    monkeypatch.setattr(telemetry, "BUDGET_S", 0.0)
+    assert telemetry.collect_telemetry(APP, log).records == []
+    assert tools.calls == []
+    assert events(log, "telemetry")[0]["out_of_time"] is True
+
+
+# ---------- traces ----------
+
+
+def test_a_span_is_read_into_the_contract():
+    trace = failed_trace()
+    codes = {"http__status_code": "503", "rpc__grpc__status_code": 14}
+    trace["spans"] = [jaeger_span("s1", "p1", kind="client", **codes)]
+    (span,) = telemetry.read_trace(trace)
+    assert isinstance(span, Span)
+    assert (span.service, span.parent_span_id, span.span_kind) == ("frontend", None, SpanKind.CLIENT)
+    assert (span.http_status_code, span.grpc_status_code, span.duration_ms) == (503, 14, 2.5)
+    assert span.start_time.tzinfo is not None
+
+
+@pytest.mark.parametrize(
+    ("tags", "status"),
+    [
+        ({"otel__status_code": "ERROR"}, "ERROR"),
+        ({"error": "true"}, "ERROR"),
+        ({"error": False}, "UNSET"),
+        ({"otel__status_code": "OK"}, "OK"),
+        ({}, "UNSET"),
+    ],
+)
+def test_span_status(tags, status):
+    trace = failed_trace()
+    trace["spans"] = [jaeger_span("s1", "p1")]
+    trace["spans"][0]["tags"] += [{"key": k.replace("__", "."), "value": v} for k, v in tags.items()]
+    assert telemetry.read_trace(trace)[0].otel_status_code == status
+
+
+def test_an_unreadable_span_is_left_out():
+    trace = failed_trace()
+    trace["spans"][1]["processID"] = "nobody"
+    del trace["spans"][2]["startTime"]
+    assert [span.service for span in telemetry.read_trace(trace)] == ["geo"]
+    assert telemetry.read_trace("not a trace") == []
+
+
+# ---------- logs ----------
+
+
+def test_a_loud_pod_does_not_hide_a_quiet_one(tools, log):
+    tools.lines = [(SEARCH_POD, loki_line(SEARCH_POD, "ERROR rpc error: Unavailable"))] * 150
+    tools.lines.append((GEO_POD, loki_line(GEO_POD, f"ERROR {DB_ERROR}")))
+    services = {record["service"] for record in logs_in(telemetry.collect_telemetry(APP, log))}
+    assert services == {"search", "geo"}
+
+
+def test_the_load_generators_errors_are_not_the_apps(tools, log):
+    pod = "wrk2-job-x2k4p"
+    tools.lines.append((pod, loki_line(pod, "ERROR socket errors: connect 0, timed out")))
+    assert [record["service"] for record in logs_in(telemetry.collect_telemetry(APP, log))] == ["geo"]
+
+
+def test_one_error_repeated_is_one_record_with_its_first_time(tools, log):
+    tools.lines = [
+        (GEO_POD, loki_line(GEO_POD, f"ERROR request {n}: connection refused", ago_s=n)) for n in range(1, 60)
+    ]
+    (record,) = logs_in(telemetry.collect_telemetry(APP, log))
+    assert record["message"].startswith("ERROR request 59")
+    assert events(log, "telemetry")[0]["log_lines_read"] == 59
+
+
+def test_secrets_and_addresses_are_redacted(tools, log):
+    line = "ERROR login failed: mongodb://admin:hunter2@10.0.0.5:27017 password=hunter2"
+    tools.lines = [(GEO_POD, loki_line(GEO_POD, line))]
+    (record,) = logs_in(telemetry.collect_telemetry(APP, log))
+    assert "hunter2" not in record["message"] and "10.0.0.5" not in record["message"]
+    assert "hunter2" not in log.path.read_text(encoding="utf-8")
+
+
+def test_the_cause_at_the_end_of_a_long_error_survives(tools, log):
+    line = "ERROR " + "rpc error: code = Unavailable desc = transport: " * 4 + "no such host"
+    tools.lines = [(GEO_POD, loki_line(GEO_POD, line))]
+    (record,) = logs_in(telemetry.collect_telemetry(APP, log))
+    assert record["message"].endswith("no such host")
+
+
+@pytest.mark.parametrize(
+    ("line", "severity"),
+    [
+        ("panic: runtime error: invalid memory address", "FATAL"),
+        ('{"level":"error","msg":"could not reach cart"}', "ERROR"),
+        ("\x1b[31mERROR\x1b[0m boom", "ERROR"),
+        ('level=info msg="done" err=<nil>', None),
+        ("GET /hotels 200", None),
+    ],
+)
+def test_which_lines_are_errors(tools, log, line, severity):
+    tools.lines = [(GEO_POD, loki_line(GEO_POD, line))]
+    found = [record["severity"] for record in logs_in(telemetry.collect_telemetry(APP, log))]
+    assert found == ([severity] if severity else [])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        *FAILURES,
+        "2026-12-26 ERR boom",
+        "java.net.ConnectException: x",
+        '{"level":50,"msg":"x"}',
+        "E1214 10:00:00.1 1 a.go:5] x",
+        "E, [2026-12-14T10:00:00 #1] x",
+        "FTL stopped",
+    ],
+)
+def test_the_loki_filter_lets_every_kind_of_error_through(line):
+    assert re.search(telemetry.ERROR_FILTER, line)
+
+
+def test_the_loki_filter_drops_ordinary_lines():
+    assert not re.search(telemetry.ERROR_FILTER, "GET /hotels 200 in 12ms, 3 results")
+
+
+@pytest.mark.parametrize("zone_minutes", [0, 330, 345, -480])
+@pytest.mark.parametrize("ago_s", [-60, 0, 30, 600])
+def test_a_log_time_without_a_zone_becomes_utc(zone_minutes, ago_s):
+    now = datetime(2026, 12, 26, 10, 0, 0, tzinfo=UTC)
+    logged = now - timedelta(seconds=ago_s)
+    stamp = (logged + timedelta(minutes=zone_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    assert telemetry.log_time(stamp, now) == logged
+
+
+@pytest.mark.parametrize(
+    ("labels", "service"),
+    [
+        ({"pod": GEO_POD, "app": "opentelemetry-demo"}, "geo"),
+        ({"pod": "mongodb-geo-7d9f8c6b5d-zx2vb"}, "mongodb-geo"),
+        ({"pod": "kafka-0"}, "kafka"),
+        ({"pod": "agent-x2k4p"}, "agent"),
+        ({"pod": "mongo-rates"}, "mongo-rates"),
+        ({"app": "cart"}, "cart"),
+        ({}, ""),
+    ],
+)
+def test_the_service_is_the_pods_workload(labels, service):
+    assert telemetry.service_of(labels) == service

@@ -40,7 +40,7 @@ uv run main.py --agent argus --problem service_wrong_pod_selection_hotel_reserva
 - SREGym's judge model grades only the diagnosis. For this problem the mitigation check is a program, so the run needs no key.
 - Argus still runs M1 and M2 to find a fix, then submits only the mitigation.
 - Our run on 10/12 made no model calls: M2 ran on its rules and proposed no fix, so M3 had nothing to check.
-- Until M1's telemetry is plugged in, expect `'success': False` with `wrong_pods_selected` near the end of SREGym's output: Argus found nothing, so it fixed nothing.
+- That run was before M1's live telemetry, so it ended with `'success': False` and `wrong_pods_selected`: Argus found nothing, so it fixed nothing.
 - That run took about 17 minutes on the laptop cluster, mostly SREGym deploying its tools and the app.
 
 ## Switches
@@ -48,7 +48,7 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 
 | Switch | Default | On | Off (stand-in) |
 |---|---|---|---|
-| `ARGUS_M1` | on | M1 builds the context from the telemetry | an empty context |
+| `ARGUS_M1` | on | M1 builds the context from live telemetry | an empty context; no telemetry is collected |
 | `ARGUS_M2_USE_LLM` | unset | M2 may ask the model (Doc D-11) | M2's rules only |
 | `ARGUS_M3` | on | M3 checks each write against the live cluster | every write approved without a check |
 | `ARGUS_M4` | off | the model from `--model` through M4's client: cost per call, run cap `ARGUS_M4_RUN_CAP` (credits). Needs `ARGUS_M2_USE_LLM` and a key | the model from `--model`, no cost record |
@@ -56,7 +56,7 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 
 ## What happens in a run
 1. Argus checks that the kube context is SREGym's own (`sregym-agent`); otherwise it stops.
-2. **Diagnosis:** telemetry → M4 compress → M1 → M2. Argus submits M2's top hypothesis and its evidence.
+2. **Diagnosis:** traces and error logs from SREGym's MCP tools → M4 compress → M1 → M2. Argus submits M2's top hypothesis and its evidence.
 3. **Mitigation:** M2's actions → M4's handler → M3 → M4 runs the writes M3 approved. A BLOCK goes back to M2 for a new fix, for up to M2's `max_revisions` + 1 rounds. Then Argus submits.
 
 ## The run log
@@ -65,6 +65,8 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 There's one JSON line per event:
 - `run_start`: the switches and the model;
 - `kube_context`, `problem`: the cluster check, and the app and stage;
+- `telemetry_call`: each Jaeger or Loki call: whether it worked, how long it took and how much it returned;
+- `telemetry`: what was collected: spans, traces, services, log records, failed calls, seconds;
 - `context`: what M1 produced;
 - `diagnosis`: what M2 returned;
 - `read`, `command`: every kubectl read and action, and whether it ran;
@@ -75,12 +77,18 @@ There's one JSON line per event:
 M3's model answers are in `m3_llm_outputs.jsonl` in the same folder. They are not in the token totals.
 
 ## Where each module plugs in
-- **M1:** `collect_telemetry` in `standins.py` returns no telemetry yet. Live metrics, logs, traces and cluster state go there; `build_context` then runs as it is.
+- **M1:** `collect_telemetry` in `telemetry.py` reads traces (Jaeger) and error logs (Loki); `build_context` then runs as it is. Pod status and Prometheus metrics are not collected yet.
 - **M2:** nothing to wire. `diagnose` gets live reads and the run's model.
 - **M3:** nothing to wire. `gate.check` reads the live cluster through SREGym's proxy.
 - **M4:** `compress` and the execution handler (`handle_action`, `process_diagnosis`) already run as they are. The model router (`ARGUS_M4`) and the fix rounds (`fix_rounds` in `agent.py`) are stand-ins for now.
 
-Until M1's telemetry is plugged in, M2 has nothing to diagnose, so a run walks through every step but finds no root cause.
+## Check that M1 got telemetry
+Before you compare runs with `ARGUS_M1` on and off, look at the `telemetry` line in the run log of the M1-on run:
+- `spans` and `log_records` should not both be 0. If they are, M1 gave M2 nothing and the two runs are the same; Argus also prints a warning.
+- `failed_calls` should be 0 and `out_of_time` false. If not, the `telemetry_call` lines say what failed.
+- `newest_span` should be close to the line's own `time`. M1 only uses spans from the 5 minutes before the collection ended.
+
+Limits to know about: Jaeger's tool gives only the newest 20 traces per service, and Loki's only the newest 100 lines per query, so M1 sees a sample, not everything.
 
 ## If the app's pods time out
 SREGym stops before it starts Argus if the app isn't ready in time: `Not all pods in namespace 'hotel-reservation' reached the Ready state within 600 seconds`. On the laptop cluster (09/12) the images were still downloading. Pulling them into the worker nodes first fixed it (10/12).
