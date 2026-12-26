@@ -60,10 +60,10 @@ class FakeCopy:
     """Stands in for ClusterCopy: records what was done to it."""
 
     made = []
+    api_paths = {}
 
     def __init__(self, bin_dir, work_dir, namespace="default"):
         self.namespace = namespace
-        self.api_paths = {}
         self.incomplete_kinds = set()
         self.started = 0
         self.stopped = False
@@ -98,14 +98,14 @@ def fake_copy(monkeypatch):
 
 
 def effects_returning(found, note=""):
-    def fake_effects(copy, state, command):
+    def fake_effects(copy, state, command, missing):
         return found, note
 
     return fake_effects
 
 
 def effects_raising(error):
-    def fake_effects(copy, state, command):
+    def fake_effects(copy, state, command, missing):
         raise error
 
     return fake_effects
@@ -403,8 +403,50 @@ def test_kinds_the_snapshot_could_not_read_are_marked_incomplete():
         "v1 Secret": ("secrets", True),
         "v1 Pod": ("pods", True),
     }
-    mark_unread_kinds(copy, {"deployments.apps": "forbidden", "secrets": "forbidden"})
+    mark_unread_kinds(copy, ["deployments.apps", "secrets"])
     assert copy.incomplete_kinds == {"Deployment", "Secret"}
+
+
+def test_kinds_m3_never_copies_are_incomplete_too(fake_copy, monkeypatch):
+    monkeypatch.setattr(FakeCopy, "api_paths", {"coordination.k8s.io/v1 Lease": ("leases", True)})
+    verifier = Verifier(EMPTY, "/bin-dir")
+    verifier.start()
+    assert verifier.copy.incomplete_kinds == {"Lease"}
+
+
+@pytest.mark.parametrize("hidden", ["pods", "replicasets.apps", "poddisruptionbudgets.policy"])
+def test_a_change_is_blocked_when_m3_could_not_read_a_type_it_counts(fake_copy, monkeypatch, hidden):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(2)))
+    command = "kubectl scale deployment geo --replicas=2 -n hr"
+    snapshot = geo_app()
+    snapshot["unread"] = {"secrets": "forbidden"}
+    assert verify(command, snapshot, copy_bin="/bin-dir").decision == "APPROVE"
+    snapshot["unread"] = {hidden: "forbidden"}
+    verdict = verify(command, snapshot, copy_bin="/bin-dir")
+    assert verdict.decision == "BLOCK"
+    assert verdict.stage == "facts"
+    assert "couldn't read " + hidden in verdict.reason
+
+
+def test_a_command_that_changes_nothing_needs_no_facts(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning([], "kubectl get only reads"))
+    snapshot = geo_app()
+    snapshot["unread"] = {"pods": "forbidden"}
+    assert verify("kubectl get pods -n hr", snapshot, copy_bin="/bin-dir").decision == "APPROVE"
+
+
+def test_the_effects_step_gets_the_objects_the_copy_refused(fake_copy, monkeypatch):
+    seen = []
+
+    def fake_effects(copy, state, command, missing):
+        seen.append(sorted(missing))
+        return [], ""
+
+    monkeypatch.setattr(verify_module, "effects", fake_effects)
+    held = {"Deployment hr/geo": {}, "ReplicaSet hr/geo-1": {}}
+    monkeypatch.setattr(FakeCopy, "state", lambda self: held)
+    verify("kubectl delete namespace hr", geo_app(), copy_bin="/bin-dir")
+    assert seen == [["Pod hr/geo-1-a"]]
 
 
 # ---- the user's rules ----

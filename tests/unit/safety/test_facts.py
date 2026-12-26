@@ -4,10 +4,10 @@ The end-to-end tests feed the request to compiler.solve, using effects M3 produc
 import pytest
 
 from argus.safety.effects.cluster_copy import key_of
-from argus.safety.rules import Rules
+from argus.safety.rules import Rules, read_rules
 from argus.safety.solver import facts, lookups
 from argus.safety.solver.compiler import solve
-from argus.safety.solver.request import request_for, touched_workloads
+from argus.safety.solver.request import not_counted, request_for, touched_workloads
 
 
 def meta(name, namespace="hr", owner=None, labels=None):
@@ -189,9 +189,74 @@ def test_touched_workloads_include_the_top_owner_of_a_deleted_pod():
     assert touched_workloads(effects, by_key(*GEO_APP)) == ["Deployment hr/geo"]
 
 
-def test_a_created_workload_is_not_touched():
-    effects = [{"object": "Deployment hr/geo", "action": "created", "body": {}}]
-    assert touched_workloads(effects, by_key(*GEO_APP)) == []
+def created(obj):
+    return {"object": key_of(obj), "action": "created", "body": obj}
+
+
+def test_a_created_workload_is_touched_but_a_lone_new_pod_is_not():
+    effects = [
+        created(deployment("big")),
+        created(pod("new")),
+        created({"kind": "ConfigMap", "metadata": meta("c")}),
+    ]
+    assert touched_workloads(effects, by_key(*GEO_APP)) == ["Deployment hr/big"]
+
+
+def test_the_facts_of_a_created_workload():
+    big = case("Deployment hr/big", GEO_APP, [created(deployment("big", replicas=500))])
+    assert facts.replicas_before(big) == 0
+    assert facts.replicas_after(big) == 500
+    assert facts.minimum(big) == 0
+    assert facts.ready_during(big) == {"from": 0, "to": 0}
+
+
+def test_a_created_daemon_set_has_at_most_one_pod_on_each_node():
+    agent = {"kind": "DaemonSet", "metadata": meta("agent"), "spec": {"template": {}}}
+    nodes = [{"kind": "Node", "metadata": {"name": name}} for name in ["w1", "w2", "w3"]]
+    assert facts.replicas_after(case("DaemonSet hr/agent", nodes, [created(agent)])) == {"from": 0, "to": 3}
+
+
+@pytest.mark.parametrize("replicas, broken", [(5, []), (500, ["at-most-5 Deployment hr/big"])])
+def test_a_users_rule_is_checked_for_a_created_workload(replicas, broken):
+    text = '[at-most-5]\nabout = "at most 5 pods"\nfor_each = "workload"\nmust_hold = "replicas_after <= 5"'
+    rules = Rules()
+    rules.checks.update(read_rules(text, "ours.toml"))
+    effects = [created(deployment("big", replicas=replicas))]
+    assert solve(request_for(effects, GEO_APP, 2000, rules))["violated_invariants"] == broken
+
+
+def test_the_built_in_rules_let_new_workloads_and_services_be_created():
+    agent = {"kind": "DaemonSet", "metadata": meta("agent"), "spec": {"template": {}}}
+    new_services = [service({"io.app": "geo"}, "a"), service({"io.app": "nobody"}, "b"), service(None, "c")]
+    objects = GEO_APP + [pdb(min_available=2, app="big")]
+    effects = []
+    for obj in [deployment("big"), agent] + new_services:
+        effects.append(created(obj))
+    result = solve(request_for(effects, objects, 2000, Rules()))
+    assert result["z3_result"] == "unsat"
+    assert result["pre_state_violations"] == []  # nothing new was broken before
+    for name in ["I1 Deployment hr/big", "I1 DaemonSet hr/agent", "I5 Service hr/c"]:
+        assert name in result["checked_invariants"]
+
+
+def test_a_users_rule_is_checked_for_a_created_service():
+    text = (
+        '[served]\nabout = "a pod behind it"\nfor_each = "service"\nmust_hold = "selected_ready_after >= 1"'
+    )
+    rules = Rules()
+    rules.checks.update(read_rules(text, "ours.toml"))
+    objects = [deployment(), replica_set(), labelled_pod()]
+    effects = [created(service({"io.app": "geo"}, "a")), created(service({"io.app": "nobody"}, "b"))]
+    effects.append(created(service(None, "c")))  # no selector: M3 can't count its pods
+    result = solve(request_for(effects, objects, 2000, rules))
+    assert result["violated_invariants"] == ["served Service hr/b", "served Service hr/c"]
+
+
+def test_not_counted_names_the_types_the_facts_need_and_m3_could_not_read():
+    assert not_counted({}) == []
+    assert not_counted({"secrets": "forbidden", "widgets.example.com": "forbidden"}) == []
+    unread = {"replicasets.apps": "forbidden", "pods": "forbidden", "secrets": "forbidden"}
+    assert not_counted(unread) == ["pods", "replicasets.apps"]
 
 
 def replicas_after(effect):

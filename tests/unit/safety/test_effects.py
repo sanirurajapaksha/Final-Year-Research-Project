@@ -14,9 +14,11 @@ from argus.safety.effects.effects import (
     diff_states,
     effects,
     kind_of,
+    names_an_object,
     refused_requests,
 )
 from argus.safety.effects.user_rules import UserRuleBroken
+from argus.safety.verify import not_on_copy
 
 
 def obj(kind, name, namespace="hr", api_version="v1", owner=None):
@@ -47,7 +49,7 @@ def log(method, path, status, text):
     return (
         "I1217 01:36:37.976170     609 round_trippers.go:560] "
         + method
-        + " https://127.0.0.1:16443"
+        + " https://127.0.0.1:26443"
         + path
         + " "
         + str(status)
@@ -311,7 +313,7 @@ def test_refused_requests_reads_each_error_status_from_kubectls_log():
             'The Deployment "geo" is invalid: spec.replicas: Invalid value: -1',
         ]
     )
-    url = "https://127.0.0.1:16443/apis/apps/v1/namespaces/hr/deployments/geo?fieldManager=kubectl-patch"
+    url = "https://127.0.0.1:26443/apis/apps/v1/namespaces/hr/deployments/geo?fieldManager=kubectl-patch"
     assert refused_requests(text) == [(422, "PATCH", url)]
     assert refused_requests("error: The --replicas=COUNT flag is required") == []
 
@@ -328,7 +330,78 @@ def test_refused_requests_reads_each_error_status_from_kubectls_log():
     ],
 )
 def test_kind_of_reads_the_resource_from_a_request_url(path, kind):
-    assert kind_of(FakeCopy(), "https://127.0.0.1:16443" + path) == kind
+    assert kind_of(FakeCopy(), "https://127.0.0.1:26443" + path) == kind
+
+
+# Searches: on a kind the copy holds only partly, they may miss some
+
+
+@pytest.mark.parametrize(
+    "path, named",
+    [
+        ("/api/v1/namespaces/hr/pods/geo-1", True),
+        ("/api/v1/nodes/w1", True),
+        ("/api/v1/namespaces/hr", True),
+        ("/api/v1/namespaces/hr/pods?fieldSelector=metadata.name%3Dgeo-1&watch=true", True),
+        ("/api/v1/namespaces/hr/pods?limit=500", False),
+        ("/api/v1/pods?fieldSelector=spec.nodeName%3Dw1&limit=500", False),
+        ("/apis/apps/v1/namespaces/hr/deployments?labelSelector=app%3Dgeo", False),
+    ],
+)
+def test_a_request_names_an_object_or_searches(path, named):
+    assert names_an_object("https://127.0.0.1:26443" + path) is named
+
+
+SEARCH = log("GET", "/api/v1/namespaces/hr/pods?limit=500", 200, "OK")
+
+
+@pytest.mark.parametrize("command", ["kubectl delete pods --all -n hr", "kubectl label pods --all a=b -n hr"])
+def test_a_search_on_a_kind_the_copy_doesnt_hold_completely_cannot_tell(command):
+    fake = FakeCopy(respond=lambda args: (0, "", SEARCH), states=[{}])
+    assert effects(fake, {}, command)[0] == []  # the copy holds every pod: there is none
+    fake = FakeCopy(respond=lambda args: (0, "", SEARCH), states=[{}])
+    fake.incomplete_kinds.add("Pod")
+    with pytest.raises(CannotTell, match="doesn't hold every Pod"):
+        effects(fake, {}, command)
+
+
+def test_a_drain_that_times_out_still_counts_as_a_search():
+    pod, node = obj("Pod", "geo-1"), obj("Node", "w1", namespace="")
+    search = log("GET", "/api/v1/pods?fieldSelector=spec.nodeName%3Dw1&limit=500", 200, "OK")
+
+    def respond(args):
+        raise subprocess.TimeoutExpired(args, 20, stderr=search.encode())
+
+    before = state_of(pod, node)
+    fake = FakeCopy(respond=respond, states=[state_of(node), before])
+    fake.incomplete_kinds.add("Pod")
+    with pytest.raises(CannotTell, match="doesn't hold every Pod"):
+        effects(fake, before, "kubectl drain w1 --force")
+    assert fake.created == ["Pod hr/geo-1"]  # the copy was put back first
+
+
+def test_a_command_that_names_its_object_is_fine_when_the_copy_misses_others():
+    fake = FakeCopy(
+        respond=lambda args: (0, "pod/geo-1\n", log("DELETE", "/api/v1/namespaces/hr/pods/geo-1", 200, "OK"))
+    )
+    fake.incomplete_kinds.add("Pod")
+    found, _ = effects(fake, state_of(obj("Pod", "geo-1")), "kubectl delete pod geo-1 -n hr")
+    assert found == [{"object": "Pod hr/geo-1", "action": "deleted"}]
+
+
+def test_the_delete_rules_also_find_objects_that_are_not_on_the_copy():
+    state = state_of(obj("Namespace", "hr", namespace=""), obj("Node", "w1", namespace=""), deployment("geo"))
+    by_owner = obj("Pod", "geo-1", owner=("Deployment", "geo"))
+    by_node = pod_on("w1", "lone", owner=None)
+    missing = state_of(by_owner, by_node)
+
+    def deleted_by(command, name):
+        fake = FakeCopy(respond=lambda args: (0, name + "\n", ""))
+        return deleted_names(effects(fake, state, command, missing)[0])
+
+    assert "Pod hr/geo-1" in deleted_by("kubectl delete namespace hr", "namespace/hr")
+    assert "Pod hr/geo-1" in deleted_by("kubectl delete deployment geo -n hr", "deployment.apps/geo")
+    assert "Pod hr/lone" in deleted_by("kubectl delete node w1", "node/w1")
 
 
 # The three delete rules
@@ -531,6 +604,8 @@ def test_a_deletion_the_delete_rules_add_is_checked_against_the_users_rules():
     found, _ = effects(fake, state, "kubectl delete namespace hr")
     assert objects_in(found) == ["Namespace /hr", "PersistentVolumeClaim hr/data"]
     assert fake.asked == ["DELETE PersistentVolumeClaim hr/data?dryRun=All"]
+    with pytest.raises(CannotTell, match="PersistentVolumeClaim hr/more"):  # the copy can't be asked
+        effects(fake, state, "kubectl delete namespace hr", state_of(obj("PersistentVolumeClaim", "more")))
     fake.protected = ["PersistentVolumeClaim hr/data"]
     with pytest.raises(UserRuleBroken):
         effects(fake, state, "kubectl delete namespace hr")
@@ -679,5 +754,69 @@ def test_effects_on_a_real_copy(tmp_path):
 
         with pytest.raises(CannotTell, match="HTTP 403"):
             effects(the_copy, state, "kubectl delete namespace kube-system")
+    finally:
+        the_copy.stop()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or COPY_BIN == "", reason="needs Linux and ARGUS_M3_COPY_BIN")
+def test_a_pod_the_real_copy_refuses_is_not_forgotten(tmp_path):
+    refused_pod = geo_pod("uid-geo-1")
+    refused_pod["spec"]["serviceAccountName"] = "gone"  # the API server refuses a pod without its account
+    snapshot = small_snapshot() + [refused_pod]
+    the_copy = ClusterCopy(COPY_BIN, str(tmp_path / "copy"), namespace="hr")
+    the_copy.start()
+    try:
+        assert len(the_copy.load(snapshot)) == 1
+        state = the_copy.state()
+        missing = not_on_copy(snapshot, state)
+        assert list(missing) == ["Pod hr/geo-1-a"]
+
+        for command in [
+            "kubectl delete pods --all",
+            "kubectl delete pods -l app=geo",
+            "kubectl label pods --all a=b",
+        ]:
+            with pytest.raises(CannotTell, match="doesn't hold every Pod"):
+                effects(the_copy, state, command, missing)
+
+        for command in [
+            "kubectl delete namespace hr",
+            "kubectl delete deploy geo",
+            "kubectl delete rs --all",
+        ]:
+            found, _ = effects(the_copy, state, command, missing)
+            assert "Pod hr/geo-1-a" in objects_in(found)
+
+        found, _ = effects(the_copy, state, "kubectl label deploy geo a=b", missing)
+        assert [effect["object"] for effect in found] == ["Deployment hr/geo"]
+    finally:
+        the_copy.stop()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or COPY_BIN == "", reason="needs Linux and ARGUS_M3_COPY_BIN")
+def test_a_drained_pod_is_put_back_next_to_a_quota_that_would_refuse_it(tmp_path):
+    node = {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "w1"}}
+    quota = {
+        "apiVersion": "v1",
+        "kind": "ResourceQuota",
+        "metadata": {"name": "q", "namespace": "hr"},
+        "spec": {"hard": {"memory": "1Gi"}},
+        "status": {"hard": {"memory": "1Gi"}, "used": {"memory": "0"}},
+    }
+    the_copy = ClusterCopy(COPY_BIN, str(tmp_path / "copy"), namespace="hr")
+    the_copy.start()
+    try:
+        assert the_copy.load(small_snapshot() + [node]) == []
+        pod = geo_pod(the_copy.state()["ReplicaSet hr/geo-1"]["metadata"]["uid"])
+        pod["metadata"]["ownerReferences"][0]["controller"] = True
+        pod["spec"]["nodeName"] = "w1"
+        assert the_copy.create(pod)[0] == 201
+        assert the_copy.load([quota]) == []
+        state = the_copy.state()
+
+        found, _ = effects(the_copy, state, "kubectl drain w1 --ignore-daemonsets")
+        deleted = [effect["object"] for effect in found if effect["action"] == "deleted"]
+        assert deleted == ["Pod hr/geo-1-a"]
+        assert diff_states(state, the_copy.state()) == []
     finally:
         the_copy.stop()

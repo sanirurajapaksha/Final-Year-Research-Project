@@ -15,7 +15,7 @@
 The copy needs Linux (WSL works) and the `kube-apiserver` and `etcd` binaries (v1.32.5 tested), in the folder `copy_bin`, `--copy-bin` or `ARGUS_M3_COPY_BIN`. Its working folder (`ARGUS_M3_COPY_WORK`, default `argus-m3-copy` in the temp folder) is deleted and made again on every start.
 
 **The running copy.** Before each command the copy is brought up to date with the new snapshot: only the objects that changed are deleted, replaced or created. Then the whole copy is checked. If anything is wrong, or the copy died, a new copy is started; if that fails too, the command is blocked.
-- One program at a time per working folder and machine: the ports are fixed (16443, 12379, 12380). A second program is blocked with the reason "another M3 is using the copy".
+- One program at a time per working folder and machine: the ports are fixed (26443, 12379, 12380). A second program is blocked with the reason "another M3 is using the copy", or "port ... is in use" if its folder is another one.
 - One command at a time: not safe for threads.
 - If the program is killed, its copy keeps running until the next start in the same folder, which stops it.
 
@@ -77,6 +77,14 @@ safety/
 - Time each step separately and keep raw result files.
 - The CPU and memory caps need Linux or macOS. On Windows only the time limit applies.
 
+## When M3 can't see everything
+M3 blocks a command it can't check completely, and says why:
+- **It couldn't read a type it counts** (pods, workloads, Services, PodDisruptionBudgets, autoscalers): every command that changes something is blocked. Give M3's account read access.
+- **The copy refused some objects:** a command that searches that type (`--all`, a label, `drain`) is blocked, because the search may miss some. A command that names its object is still checked. What goes with a deletion (a namespace's contents, owned objects, a node's pods) is worked out from the cluster's own list, so nothing is missed there.
+- **Leases and events are never copied,** so a command that deletes or searches them is blocked.
+
+Not covered: an object of another type that M3 couldn't read (e.g. Secrets) and that would be deleted together with its owner.
+
 ## The rules file
 Set the rules without touching M3's code: one TOML file, in `--rules` or `ARGUS_M3_RULES`. Every setting is optional; without a file, all built-in rules are on.
 
@@ -118,6 +126,7 @@ must_hold = "replicas_after >= 3 or replicas_after >= replicas_before"
 - `for_each` is what the rule is about: one of the four headings below. The rule is checked only for objects the command touches.
 - `must_hold` is the condition. It may use the facts below, whole numbers, `>=` `>` `<=` `<` `==` `!=`, `and`, `or`, `not` and brackets. Nothing else, and M3 never runs the text.
 - `or replicas_after >= replicas_before` means "or not worse than before". Without it, going from 1 pod to 2 is blocked, although it is a repair.
+- A new workload had 0 pods before, so "or not worse than before" always lets it be created with too few. For a rule that new workloads must follow too, leave that part out.
 - `already_broken` (optional) is a condition for "it was broken before the command". M3 then says so in its answer; it doesn't change the decision.
 
 The facts:
@@ -137,11 +146,11 @@ Everything the command deletes, also what goes with it (a namespace's contents, 
 | `used_by_running_pod` | true if a running pod, which the command doesn't delete, uses the object |
 
 #### for_each = "workload"
-A Deployment, StatefulSet, DaemonSet or other object that runs pods, when the command changes or deletes it or deletes its pods. A workload that the command creates isn't checked.
+A Deployment, StatefulSet, DaemonSet or other object that runs pods, when the command creates, changes or deletes it, or deletes its pods. A Job, or a new pod on its own, doesn't count.
 
 | Fact | Meaning |
 |---|---|
-| `replicas_before` | pods the workload should have before the command |
+| `replicas_before` | pods the workload should have before the command; 0 if the command creates it |
 | `replicas_after` | pods the workload should have after the command; 0 if it is deleted |
 | `minimum` | the fewest pods it may have: from the rules file or its PodDisruptionBudget, else 1 if it runs pods |
 | `autoscaler_minimum` | the fewest pods its autoscaler (HorizontalPodAutoscaler) allows; 0 without one |
@@ -151,7 +160,7 @@ A Deployment, StatefulSet, DaemonSet or other object that runs pods, when the co
 | `ready_during` | ready pods while the change is going on: anything from the worst moment to the best |
 
 #### for_each = "service"
-A Service, when the command changes how many pods it selects or how many of those are ready.
+A Service, when the command creates it, or changes how many pods it selects or how many of those are ready.
 
 | Fact | Meaning |
 |---|---|

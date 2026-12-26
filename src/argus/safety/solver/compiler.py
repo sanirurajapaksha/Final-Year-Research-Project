@@ -42,7 +42,8 @@ def solve(request: dict[str, Any]) -> dict[str, Any]:
     """Build the formula for one request and solve it. Returns a JSON-serialisable result.
 
     request = {"cases": [{"object": "Deployment hr/geo", "for_each": "workload",
-                          "facts": {"replicas_before": 3, ...}, "notes": {...}}, ...],
+                          "facts": {"replicas_before": 3, ...}, "notes": {...},
+                          "created": True if the command creates the object}, ...],
                "rules": [{"name": "I1", "for_each": "workload", "must_hold": [...],
                           "already_broken": [...] or None}, ...],
                "timeout_ms": int}          (the shape request.request_for returns)
@@ -108,7 +109,7 @@ def _add_rule(rule: dict[str, Any], case: dict[str, Any], variables: dict, parts
     """Add one rule for one object, named e.g. "I1 Deployment hr/geo"."""
     name = rule["name"] + " " + case["object"]
     parts["rules"][name] = _condition(rule["must_hold"], variables)
-    if rule["already_broken"] is not None:
+    if rule["already_broken"] is not None and not case.get("created"):
         parts["broken_before"][name] = _condition(rule["already_broken"], variables)
     # A counterexample shows the facts the rule uses, and the notes that explain them.
     used = _facts_in(rule["must_hold"])
