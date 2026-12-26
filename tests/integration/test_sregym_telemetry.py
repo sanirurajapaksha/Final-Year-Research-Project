@@ -154,7 +154,8 @@ def test_logs_still_arrive_without_jaeger(tools, log):
     batch = telemetry.collect_telemetry(APP, log)
     assert [record["kind"] for record in batch.records] == ["log"]
     assert events(log, "telemetry")[0]["failed_calls"] == 1
-    assert events(log, "telemetry_call")[0]["error"] == "connection refused"
+    errors = [event["error"] for event in events(log, "telemetry_call") if event["server"] == "jaeger"]
+    assert errors == ["connection refused"]
 
 
 def test_nothing_collected_is_said_out_loud(tools, log, capsys):
@@ -169,6 +170,35 @@ def test_a_bad_jaeger_reply_counts_as_a_failure(tools, log, reply):
     tools.jaeger["get_services"] = reply
     telemetry.collect_telemetry(APP, log)
     assert events(log, "telemetry")[0]["failed_calls"] == 1
+
+
+def test_slow_traces_leave_time_for_the_logs(tools, log, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: clock[0])
+    tools.jaeger["get_services"] = str([f"service-{n}" for n in range(30)])
+
+    def slow(*args, **kwargs):
+        clock[0] += 5
+        return tools(*args, **kwargs)
+
+    monkeypatch.setattr(mcp, "call_tool", slow)
+    batch = telemetry.collect_telemetry(APP, log)
+    assert {record["kind"] for record in batch.records} == {"log", "span"}
+    assert events(log, "telemetry")[0]["out_of_time"] is True
+
+
+def test_a_hanging_loki_leaves_time_for_the_traces(tools, log, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: clock[0])
+
+    def hang(server, tool, arguments, timeout_s):
+        if server == "loki":
+            clock[0] += timeout_s
+            raise mcp.McpError("no answer in time")
+        return tools(server, tool, arguments)
+
+    monkeypatch.setattr(mcp, "call_tool", hang)
+    assert len(telemetry.collect_telemetry(APP, log).records) == 3
 
 
 def test_no_call_starts_after_the_time_budget(tools, log, monkeypatch):
@@ -215,6 +245,35 @@ def test_an_unreadable_span_is_left_out():
     del trace["spans"][2]["startTime"]
     assert [span.service for span in telemetry.read_trace(trace)] == ["geo"]
     assert telemetry.read_trace("not a trace") == []
+
+
+@pytest.mark.parametrize("references", [["x"], [None], 5, [{"refType": "CHILD_OF", "traceID": "t1"}]])
+def test_odd_references_cost_one_span_not_the_run(references):
+    trace = failed_trace()
+    trace["spans"][1]["references"] = references
+    assert [span.service for span in telemetry.read_trace(trace)] == ["search", "geo"]
+
+
+@pytest.mark.parametrize("spans", [5, "x", {"a": 1}, [5, None, "x", []], None])
+def test_a_trace_without_real_spans_is_empty(spans):
+    assert telemetry.read_trace({"spans": spans, "processes": {}}) == []
+    assert telemetry.read_trace({"spans": [{"processID": "p1"}], "processes": spans}) == []
+    assert telemetry.read_trace({"spans": [{"processID": 0}], "processes": ""}) == []
+
+
+def test_half_a_character_costs_one_span_not_the_run(tools, log):
+    trace = failed_trace()
+    trace["spans"][2]["operationName"] = "op \ud800"
+    tools.traces = str([trace])
+    batch = telemetry.collect_telemetry(APP, log)
+    assert [r["service"] for r in batch.records if r["kind"] == "span"] == ["frontend", "geo"]
+    build_context(compress(batch))
+
+
+def test_secrets_in_an_operation_name_are_redacted():
+    trace = failed_trace()
+    trace["spans"][1]["operationName"] = "GET /login?user=a&password=hunter2"
+    assert "hunter2" not in telemetry.read_trace(trace)[0].operation
 
 
 # ---------- logs ----------
@@ -300,6 +359,18 @@ def test_a_log_time_without_a_zone_becomes_utc(zone_minutes, ago_s):
     logged = now - timedelta(seconds=ago_s)
     stamp = (logged + timedelta(minutes=zone_minutes)).strftime("%Y-%m-%d %H:%M:%S")
     assert telemetry.log_time(stamp, now) == logged
+
+
+@pytest.mark.parametrize("behind_min", [3, 5, 15])
+def test_a_server_clock_that_is_behind_gives_no_future_times(behind_min):
+    now = datetime(2026, 12, 26, 10, 0, 0, tzinfo=UTC)
+    stamped = now - timedelta(minutes=10 + behind_min)
+    assert telemetry.log_time(stamped.strftime("%Y-%m-%d %H:%M:%S"), now) == stamped
+
+
+def test_a_line_with_an_impossible_time_is_left_out(tools, log):
+    tools.lines.append((SEARCH_POD, f"[2026-13-45 99:99:99] [pod={SEARCH_POD}] ERROR boom"))
+    assert [record["service"] for record in logs_in(telemetry.collect_telemetry(APP, log))] == ["geo"]
 
 
 @pytest.mark.parametrize(

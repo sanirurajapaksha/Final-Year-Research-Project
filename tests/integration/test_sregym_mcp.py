@@ -90,6 +90,9 @@ def test_a_call_returns_the_tools_text(server):
         ({"error": {"code": -32602, "message": "unknown tool"}}, "unknown tool"),
         ({"result": {"isError": True, "content": [{"type": "text", "text": "boom"}]}}, "boom"),
         (None, "closed the stream"),
+        ({"error": "oops"}, "oops"),
+        ({"result": "oops"}, "unreadable"),
+        ({"result": {"content": 5}}, "unreadable"),
     ],
 )
 def test_a_failed_call_says_why(server, reply, error):
@@ -98,9 +101,42 @@ def test_a_failed_call_says_why(server, reply, error):
         mcp.call_tool("loki", "get_logs", {})
 
 
+def test_parts_and_messages_it_does_not_know_are_skipped(server, monkeypatch):
+    parts = ["oops", {"type": "text", "text": 5}, {"type": "text", "text": "ok"}]
+    server.reply = {"result": {"content": parts}}
+    answer = server.answer
+
+    def odd_message_first(message):
+        server.events.put("event: message\r\ndata: [1, 2]\r\n\r\n")
+        answer(message)
+
+    monkeypatch.setattr(server, "answer", odd_message_first)
+    assert mcp.call_tool("loki", "get_logs", {}) == "ok"
+
+
+def test_an_answer_nested_too_deep_is_a_failed_call(server, monkeypatch):
+    deep = "event: message\r\ndata: " + "[" * 200_000 + "\r\n\r\n"
+    monkeypatch.setattr(server, "answer", lambda message: server.events.put(deep))
+    with pytest.raises(mcp.McpError, match="recursion"):
+        mcp.call_tool("loki", "get_logs", {})
+
+
+def test_a_server_that_never_ends_its_line_times_out(server, monkeypatch):
+    def drip():
+        for _ in range(30):
+            server.events.put("x")
+            time.sleep(0.1)
+
+    monkeypatch.setattr(server, "answer", lambda message: threading.Thread(target=drip, daemon=True).start())
+    started = time.monotonic()
+    with pytest.raises(mcp.McpError, match="no answer in time"):
+        mcp.call_tool("loki", "get_logs", {}, timeout_s=0.5)
+    assert time.monotonic() - started < 1.5
+
+
 def test_a_silent_server_times_out(server, monkeypatch):
     monkeypatch.setattr(server, "answer", lambda message: None)
-    with pytest.raises(mcp.McpError, match="timed out"):
+    with pytest.raises(mcp.McpError, match="no answer in time"):
         mcp.call_tool("loki", "get_logs", {}, timeout_s=0.5)
 
 

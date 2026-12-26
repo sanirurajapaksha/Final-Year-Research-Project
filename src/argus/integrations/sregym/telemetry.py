@@ -35,12 +35,14 @@ from argus.integrations.sregym import mcp
 from argus.integrations.sregym.runlog import RunLog
 
 BUDGET_S = 120.0  # no new tool call after this long: the run has a time limit of its own
+LOG_BUDGET_S = 45.0  # the logs' share. They are read first, so many slow trace calls can't use it up
 CALL_TIMEOUT_S = 60.0
 TRACE_MINUTES = int(DEFAULT_LOOKBACK.total_seconds() // 60)  # M1 uses no span older than this
 LOG_MINUTES = 10  # as far back as M2's own log reads: a crash-looping pod may log only every 5 minutes
 MAX_LOG_ROUNDS = 10
 ZONE_STEP = timedelta(minutes=15)  # every time zone is a multiple of this away from UTC
 CLOCK_SKEW = timedelta(minutes=2)  # how far ahead of ours the server's clock may be
+NEAR_UTC = timedelta(minutes=30)  # the time zones closest to UTC are an hour away from it
 MESSAGE_CHARS = 300  # enough for a wrapped Go error, whose cause comes last
 
 # Not part of the app: the load generators, which SREGym hides from agents, and Jaeger's own traces.
@@ -70,8 +72,11 @@ def collect_telemetry(app: dict, log: RunLog) -> TelemetryBatch:
     A source that fails is skipped and logged, so the run goes on with what the other gave.
     """
     tools = _Tools(log)
-    spans, services = _traces(tools)
+    tools.budget_s = min(LOG_BUDGET_S, BUDGET_S)
     logs, lines_read = _error_logs(tools, app.get("namespaces") or [app["namespace"]])
+    tools.budget_s = BUDGET_S
+    spans, services = _traces(tools)
+    logs, spans = list(filter(_can_be_written, logs)), list(filter(_can_be_written, spans))
     finished = datetime.now(UTC)
     log.write(
         "telemetry",
@@ -94,18 +99,29 @@ def collect_telemetry(app: dict, log: RunLog) -> TelemetryBatch:
     )
 
 
+def _can_be_written(record: LogRecord | Span) -> bool:
+    """False for a record with half a character in it (a lone surrogate): it has no UTF-8 form, so it would
+    stop M4's compress and the run log."""
+    try:
+        record.model_dump_json()
+    except ValueError:
+        return False
+    return True
+
+
 class _Tools:
     """The tool calls of one collection: each is logged, and none starts after the time budget."""
 
     def __init__(self, log: RunLog) -> None:
         self.log = log
         self.started = time.monotonic()
+        self.budget_s = BUDGET_S
         self.failed = 0
         self.out_of_time = False
 
     def call(self, server: str, tool: str, **arguments) -> str | None:
         """The tool's text, or None when it failed or there was no time left to call it."""
-        left = BUDGET_S - (time.monotonic() - self.started)
+        left = self.budget_s - (time.monotonic() - self.started)
         if left <= 0:
             self.out_of_time = True
             return None
@@ -167,16 +183,16 @@ def _traces(tools: _Tools) -> tuple[list[Span], list[str]]:
 def read_trace(trace: dict) -> list[Span]:
     """One Jaeger trace as contract spans. A span it can't read is left out."""
     spans = []
-    if not isinstance(trace, dict):
+    if not isinstance(trace, dict) or not isinstance(trace.get("spans"), list):
         return spans
-    processes = trace.get("processes") or {}
-    for raw in trace.get("spans") or []:
+    processes = trace.get("processes")
+    for raw in trace["spans"]:
         try:
             service = processes[raw["processID"]]["serviceName"]
             if not NOT_THE_APP.match(service):
                 spans.append(_span(raw, service))
-        except (KeyError, TypeError, ValueError, OverflowError):  # pydantic's errors are ValueErrors
-            continue
+        except (LookupError, TypeError, AttributeError, ValueError, OverflowError, OSError):
+            continue  # pydantic's errors are ValueErrors; a time out of range can be an OSError
     return spans
 
 
@@ -191,7 +207,7 @@ def _span(raw: dict, service: str) -> Span:
         trace_id=raw["traceID"],
         span_id=raw["spanID"],
         parent_span_id=_parent(raw),
-        operation=raw["operationName"],
+        operation=clean(raw["operationName"], MESSAGE_CHARS),  # can hold a URL, so a secret too
         span_kind=kind if kind in SpanKind.__members__ else SpanKind.INTERNAL,
         start_time=datetime.fromtimestamp(raw["startTime"] / 1_000_000, UTC),
         duration_ms=raw["duration"] / 1000,
@@ -212,7 +228,7 @@ def _number(value) -> int | None:
     """A status code, which some clients write as text."""
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -258,24 +274,31 @@ def service_of(labels: dict[str, str]) -> str:
 
 
 def _log_record(stamp: str, service: str, line: str, now: datetime) -> LogRecord | None:
-    """One Loki line as a contract record, or None when it isn't from the app or M2's reader doesn't call
-    it an error."""
+    """One Loki line as a contract record, or None when it isn't from the app, M2's reader doesn't call it
+    an error, or its time is no real time."""
     line = COLOR.sub("", line).strip()
     error = error_line(line, now) if service and not NOT_THE_APP.match(service) else None
     if error is None:
+        return None
+    try:
+        when = log_time(stamp, now)
+    except ValueError:
         return None
     # error.text is cut for one line of M2's sweep, which can lose the cause at the end of a long error.
     message = " ".join(clean(parsed(line)[1], 2000).split())
     if len(message) > MESSAGE_CHARS:
         message = message[: MESSAGE_CHARS - 3] + "..."
     severity = "FATAL" if error.level == "fatal" else "ERROR"
-    return LogRecord(service=service, severity=severity, message=message, timestamp=log_time(stamp, now))
+    return LogRecord(service=service, severity=severity, message=message, timestamp=when)
 
 
 def log_time(stamp: str, now: datetime) -> datetime:
-    """A Loki line's time in UTC. The stamp has no zone, but the line was logged in the last LOG_MINUTES,
-    so only one whole number of ZONE_STEPs can bring it there."""
+    """A Loki line's time in UTC. The stamp has no zone, but the line was logged in the last LOG_MINUTES.
+    So a stamp near now is already UTC, even if the server's clock is some minutes off. Any other is moved
+    by the only whole number of ZONE_STEPs that brings it there."""
     local = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+    if abs(local - now) < NEAR_UTC:
+        return local
     return local - ZONE_STEP * math.ceil((local - now - CLOCK_SKEW) / ZONE_STEP)
 
 
