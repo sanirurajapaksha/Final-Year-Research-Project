@@ -227,7 +227,7 @@ def real(api_version, kind, name, owner=None, **fields):
 
 
 def small_app(the_copy):
-    """Namespace hr with deployment geo, its ReplicaSet and pod, and a ConfigMap, on `the_copy`.
+    """Namespace hr with deployment geo, its ReplicaSet and pod, a ConfigMap and a Job, on `the_copy`.
     Returns a snapshot of it as the API server gives it, with every default filled in, as a real
     snapshot has."""
     labels = {"app": "geo"}
@@ -239,7 +239,10 @@ def small_app(the_copy):
     geo = real("apps/v1", "Deployment", "geo", spec=workload)
     replica_set = real("apps/v1", "ReplicaSet", "geo-1", owner=geo, spec=workload)
     config = real("v1", "ConfigMap", "c", data={"k": "1"})
+    job_spec = {"template": {"spec": {"restartPolicy": "Never", "containers": pod_spec["containers"]}}}
+    job = real("batch/v1", "Job", "clean-up", spec=job_spec)
     assert the_copy.load([namespace, account, geo, replica_set, config]) == []
+    assert the_copy.create(job)[0] == 201  # not loaded: a new Job gets its labels from the API server
     pod = real("v1", "Pod", "geo-1-a", owner=the_copy.state()["ReplicaSet hr/geo-1"], spec=pod_spec)
     pod["metadata"]["labels"] = labels
     created = the_copy.kubectl(["create", "-f", "-"], json.dumps(pod))
@@ -259,10 +262,11 @@ def find(snapshot, key):
 
 
 def changed_in_every_way(snapshot):
-    """The same app later: the ConfigMap changed, the deployment was deleted and made again with 3
-    replicas (so were its ReplicaSet and pod, with new uids), and the new pod is ready."""
+    """The same app later: the ConfigMap changed, the Job started, the deployment was deleted and made
+    again with 3 replicas (so were its ReplicaSet and pod, with new uids), and the new pod is ready."""
     later = copy.deepcopy(snapshot)
     find(later, "ConfigMap hr/c")["data"]["k"] = "2"
+    find(later, "Job hr/clean-up")["status"] = {"active": 1, "startTime": "2026-12-26T10:00:00Z"}
     geo = find(later, "Deployment hr/geo")
     replica_set = find(later, "ReplicaSet hr/geo-1")
     pod = find(later, "Pod hr/geo-1-a")

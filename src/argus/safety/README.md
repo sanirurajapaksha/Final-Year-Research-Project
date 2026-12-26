@@ -15,7 +15,7 @@
 The copy needs Linux (WSL works) and the `kube-apiserver` and `etcd` binaries (v1.32.5 tested), in the folder `copy_bin`, `--copy-bin` or `ARGUS_M3_COPY_BIN`. Its working folder (`ARGUS_M3_COPY_WORK`, default `argus-m3-copy` in the temp folder) is deleted and made again on every start.
 
 **The running copy.** Before each command the copy is brought up to date with the new snapshot: only the objects that changed are deleted, replaced or created. Then the whole copy is checked. If anything is wrong, or the copy died, a new copy is started; if that fails too, the command is blocked.
-- One program at a time per working folder and machine: the ports are fixed (16443, 12379, 12380). A second program is blocked with the reason "another M3 is using the copy".
+- One program at a time per working folder and machine: the ports are fixed (26443, 12379, 12380). A second program is blocked with the reason "another M3 is using the copy".
 - One command at a time: not safe for threads.
 - If the program is killed, its copy keeps running until the next start in the same folder, which stops it.
 
@@ -80,7 +80,7 @@ safety/
 ## When M3 can't see everything
 M3 blocks a command it can't check completely, and says why:
 - **It couldn't read a type it counts** (pods, workloads, Services, PodDisruptionBudgets, autoscalers): every command that changes something is blocked. Give M3's account read access.
-- **The copy refused some objects,** e.g. pods over a namespace's quota: a command that searches that type (`--all`, a label, `drain`) is blocked, because the search may miss some. A command that names its object is still checked. What goes with a deletion (a namespace's contents, owned objects, a node's pods) is worked out from the cluster's own list, so nothing is missed there.
+- **The copy refused some objects:** a command that searches that type (`--all`, a label, `drain`) is blocked, because the search may miss some. A command that names its object is still checked. What goes with a deletion (a namespace's contents, owned objects, a node's pods) is worked out from the cluster's own list, so nothing is missed there.
 - **Leases and events are never copied,** so a command that deletes or searches them is blocked.
 
 Not covered: an object of another type that M3 couldn't read (e.g. Secrets) and that would be deleted together with its owner.

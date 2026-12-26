@@ -32,7 +32,7 @@ from copy import deepcopy
 
 from argus.safety.command import kubectl_ast, prefilter
 from argus.safety.command.kubectl_grammar import COMMANDS
-from argus.safety.effects.cluster_copy import TOKEN, CopyError, clean, json_objects, key_of
+from argus.safety.effects.cluster_copy import LAST_KINDS, TOKEN, CopyError, clean, json_objects, key_of
 from argus.safety.effects.user_rules import PREFIX, PROBE, check_answer
 
 # Commands that change the cluster although kubectl has no --dry-run for them (kubectl v1.32.5).
@@ -498,10 +498,17 @@ def deleted_owner(obj, by_key):
 
 def restore(copy, before, after):
     """Put the copy back to `before` after a real run. Raises CopyError if it can't."""
+    limits = []
+    for obj in before.values():
+        if obj["kind"] in LAST_KINDS:
+            copy.delete(obj)  # else it could refuse a pod that is put back
+            limits.append(obj)
     for key in after:
         if key not in before:
             copy.delete(after[key])
     for key in before:
+        if before[key]["kind"] in LAST_KINDS:
+            continue
         if key not in after:
             copy.create_one(before[key], {})
         elif changes_between(before[key], after[key]):
@@ -514,6 +521,8 @@ def restore(copy, before, after):
                 copy.replace(clean(before[key]), "")
                 if "status" in before[key]:
                     copy.replace(before[key], "/status")
+    for obj in limits:
+        copy.create_one(obj, {})
     # Some changes can't be replaced back (e.g. an approved CSR): delete and create those again.
     now = copy.state()
     leftover = diff_states(before, now)

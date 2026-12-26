@@ -12,6 +12,7 @@ from argus.safety.effects.cluster_copy import (
     ClusterCopy,
     CopyError,
     clean,
+    keep_job_labels,
     key_of,
     read_snapshot,
     served_by_a_pod,
@@ -228,6 +229,7 @@ class FakeCopy(ClusterCopy):
             "v1 Pod": ("pods", True),
             "apps/v1 ReplicaSet": ("replicasets", True),
             "v1 Node": ("nodes", False),
+            "v1 ResourceQuota": ("resourcequotas", True),
         }
 
     def kubectl(self, args, stdin_text=None, timeout_s=60):
@@ -308,6 +310,14 @@ def test_a_failed_object_is_tried_again_after_others_are_created():
     assert "/api/v1/namespaces/hr/pods/geo-1" in fake.objects
 
 
+def test_a_quota_is_loaded_after_the_pods_it_would_refuse():
+    fake = FakeCopy()
+    quota = {"apiVersion": "v1", "kind": "ResourceQuota", "metadata": {"name": "q", "namespace": "hr"}}
+    assert fake.load([quota, pod("geo-1")]) == []
+    created = [path for method, path in fake.calls if method == "POST"]
+    assert created == ["/api/v1/namespaces/hr/pods", "/api/v1/namespaces/hr/resourcequotas"]
+
+
 def test_an_object_that_never_loads_is_an_error_and_its_kind_is_incomplete():
     fake = FakeCopy()
     fake.refuse = lambda method, path, body: (422, {"message": "invalid"}) if path.endswith("/pods") else None
@@ -379,6 +389,15 @@ def test_an_object_already_on_the_copy_is_replaced_and_keeps_its_uid():
     assert uids["Pod hr/geo-1"] == uid
     stored = fake.objects["/api/v1/namespaces/hr/pods/geo-1"]
     assert stored["status"] == {"phase": "Running"}
+
+
+def test_a_job_keeps_its_labels_and_another_kind_of_job_is_left_alone():
+    job = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "j"}, "spec": {}}
+    keep_job_labels(job)
+    assert job["spec"] == {"manualSelector": True}
+    custom = {"apiVersion": "example.com/v1", "kind": "Job", "metadata": {"name": "j"}}
+    keep_job_labels(custom)
+    assert "spec" not in custom
 
 
 def test_delete_removes_an_object_even_if_a_finalizer_holds_it():
@@ -521,5 +540,110 @@ def test_a_real_copy_starts_loads_and_stops(tmp_path):
         }
         assert the_copy.load([config, account, namespace]) == []
         assert "ConfigMap hr/c" in the_copy.state()
+    finally:
+        the_copy.stop()
+
+
+def real_job(name, status, suspend=False):
+    """A Job as a real cluster returns it: its uid is in its labels and its selector."""
+    uid_label = "batch.kubernetes.io/controller-uid"
+    labels = {uid_label: "real-uid", "controller-uid": "real-uid", "job-name": name}
+    labels["batch.kubernetes.io/job-name"] = name
+    containers = [{"name": "c", "image": "example.invalid/c:1"}]
+    template = {"metadata": {"labels": labels}, "spec": {"restartPolicy": "Never", "containers": containers}}
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": name, "namespace": "hr", "uid": "real-uid", "labels": labels},
+        "spec": {
+            "suspend": suspend,
+            "selector": {"matchLabels": {uid_label: "real-uid"}},
+            "template": template,
+        },
+        "status": status,
+    }
+
+
+@pytest.mark.skipif(sys.platform != "linux" or COPY_BIN == "", reason="needs Linux and ARGUS_M3_COPY_BIN")
+def test_a_real_copy_takes_jobs_as_the_real_cluster_made_them(tmp_path):
+    started = "2026-12-26T10:00:00Z"
+    ended = "2026-12-26T10:01:00Z"
+    conditions = []
+    for name in ["SuccessCriteriaMet", "Complete"]:
+        conditions.append(
+            {"type": name, "status": "True", "lastProbeTime": ended, "lastTransitionTime": ended}
+        )
+    jobs = [
+        real_job("running", {"active": 1, "startTime": started, "uncountedTerminatedPods": {}}),
+        real_job(
+            "finished",
+            {
+                "succeeded": 1,
+                "startTime": started,
+                "completionTime": ended,
+                "conditions": conditions,
+                "uncountedTerminatedPods": {},
+            },
+        ),
+        real_job("suspended", {}, suspend=True),
+    ]
+    namespace = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "hr"}}
+    the_copy = ClusterCopy(COPY_BIN, str(tmp_path / "copy"))
+    the_copy.start()
+    try:
+        assert the_copy.load([namespace] + jobs) == []
+        state = the_copy.state()
+    finally:
+        the_copy.stop()
+    assert the_copy.incomplete_kinds == set()
+    for job in jobs:
+        loaded = state[key_of(job)]
+        assert loaded["metadata"]["labels"] == job["metadata"]["labels"]
+        assert loaded["spec"]["selector"] == job["spec"]["selector"]
+        assert loaded["spec"]["template"]["metadata"]["labels"] == job["metadata"]["labels"]
+        assert loaded["status"] == job["status"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or COPY_BIN == "", reason="needs Linux and ARGUS_M3_COPY_BIN")
+def test_a_real_copy_takes_pods_that_are_older_than_the_namespaces_limits(tmp_path):
+    """Two pods run in a namespace, and later it gets a quota and default sizes. The first pod has no
+    memory size; the second has one, and is already in the quota's "used" number."""
+
+    def limited(kind, name, **fields):
+        meta = {"name": name, "namespace": "hr"}
+        return {"apiVersion": "v1", "kind": kind, "metadata": meta, **fields}
+
+    memory = {"memory": "600Mi"}
+    no_size = limited("Pod", "no-size", spec={"containers": [{"name": "c", "image": "c:1"}]})
+    with_size = limited("Pod", "with-size", spec={"containers": [{"name": "c", "image": "c:1"}]})
+    with_size["spec"]["containers"][0]["resources"] = {"requests": memory}
+    quota = limited("ResourceQuota", "q", spec={"hard": {"memory": "1Gi"}})
+    quota["status"] = {"hard": {"memory": "1Gi"}, "used": memory}
+    sizes = {"type": "Container", "default": {"memory": "300Mi"}, "defaultRequest": {"memory": "300Mi"}}
+    limit_range = limited("LimitRange", "l", spec={"limits": [sizes]})
+    namespace = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "hr"}}
+
+    the_copy = ClusterCopy(COPY_BIN, str(tmp_path / "copy"), namespace="hr")
+    the_copy.start()
+    try:
+        assert the_copy.load([namespace, limited("ServiceAccount", "default")]) == []
+        pods = []
+        for new_pod in [no_size, with_size]:  # created once, so they have every default, as real pods do
+            assert the_copy.create(new_pod)[0] == 201
+            pods.append(the_copy.state()[key_of(new_pod)])
+            the_copy.delete(new_pod)
+        assert the_copy.load([quota, limit_range] + pods) == []
+        state = the_copy.state()
+        new = the_copy.kubectl(["run", "big", "--image=c:1", "--dry-run=server"])
+        for loaded in pods:
+            assert state[key_of(loaded)]["spec"] == loaded["spec"]
+        assert state["ResourceQuota hr/q"]["status"]["used"] == memory
+        # The quota still counts for a new pod: 600Mi used + 300Mi (the default size) fit in 1Gi.
+        assert new.returncode == 0, new.stderr
+        the_copy.replace(
+            {**quota, "status": {"hard": {"memory": "1Gi"}, "used": {"memory": "1Gi"}}}, "/status"
+        )
+        refused = the_copy.kubectl(["run", "big", "--image=c:1", "--dry-run=server"])
+        assert "exceeded quota" in refused.stderr
     finally:
         the_copy.stop()

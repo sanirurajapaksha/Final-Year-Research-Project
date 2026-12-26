@@ -49,7 +49,7 @@ def log(method, path, status, text):
     return (
         "I1217 01:36:37.976170     609 round_trippers.go:560] "
         + method
-        + " https://127.0.0.1:16443"
+        + " https://127.0.0.1:26443"
         + path
         + " "
         + str(status)
@@ -313,7 +313,7 @@ def test_refused_requests_reads_each_error_status_from_kubectls_log():
             'The Deployment "geo" is invalid: spec.replicas: Invalid value: -1',
         ]
     )
-    url = "https://127.0.0.1:16443/apis/apps/v1/namespaces/hr/deployments/geo?fieldManager=kubectl-patch"
+    url = "https://127.0.0.1:26443/apis/apps/v1/namespaces/hr/deployments/geo?fieldManager=kubectl-patch"
     assert refused_requests(text) == [(422, "PATCH", url)]
     assert refused_requests("error: The --replicas=COUNT flag is required") == []
 
@@ -330,7 +330,7 @@ def test_refused_requests_reads_each_error_status_from_kubectls_log():
     ],
 )
 def test_kind_of_reads_the_resource_from_a_request_url(path, kind):
-    assert kind_of(FakeCopy(), "https://127.0.0.1:16443" + path) == kind
+    assert kind_of(FakeCopy(), "https://127.0.0.1:26443" + path) == kind
 
 
 # Searches: on a kind the copy holds only partly, they may miss some
@@ -349,7 +349,7 @@ def test_kind_of_reads_the_resource_from_a_request_url(path, kind):
     ],
 )
 def test_a_request_names_an_object_or_searches(path, named):
-    assert names_an_object("https://127.0.0.1:16443" + path) is named
+    assert names_an_object("https://127.0.0.1:26443" + path) is named
 
 
 SEARCH = log("GET", "/api/v1/namespaces/hr/pods?limit=500", 200, "OK")
@@ -789,5 +789,34 @@ def test_a_pod_the_real_copy_refuses_is_not_forgotten(tmp_path):
 
         found, _ = effects(the_copy, state, "kubectl label deploy geo a=b", missing)
         assert [effect["object"] for effect in found] == ["Deployment hr/geo"]
+    finally:
+        the_copy.stop()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or COPY_BIN == "", reason="needs Linux and ARGUS_M3_COPY_BIN")
+def test_a_drained_pod_is_put_back_next_to_a_quota_that_would_refuse_it(tmp_path):
+    node = {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "w1"}}
+    quota = {
+        "apiVersion": "v1",
+        "kind": "ResourceQuota",
+        "metadata": {"name": "q", "namespace": "hr"},
+        "spec": {"hard": {"memory": "1Gi"}},
+        "status": {"hard": {"memory": "1Gi"}, "used": {"memory": "0"}},
+    }
+    the_copy = ClusterCopy(COPY_BIN, str(tmp_path / "copy"), namespace="hr")
+    the_copy.start()
+    try:
+        assert the_copy.load(small_snapshot() + [node]) == []
+        pod = geo_pod(the_copy.state()["ReplicaSet hr/geo-1"]["metadata"]["uid"])
+        pod["metadata"]["ownerReferences"][0]["controller"] = True
+        pod["spec"]["nodeName"] = "w1"
+        assert the_copy.create(pod)[0] == 201
+        assert the_copy.load([quota]) == []
+        state = the_copy.state()
+
+        found, _ = effects(the_copy, state, "kubectl drain w1 --ignore-daemonsets")
+        deleted = [effect["object"] for effect in found if effect["action"] == "deleted"]
+        assert deleted == ["Pod hr/geo-1-a"]
+        assert diff_states(state, the_copy.state()) == []
     finally:
         the_copy.stop()

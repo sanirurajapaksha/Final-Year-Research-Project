@@ -260,8 +260,8 @@ def reason_for(result: dict[str, Any], note: str) -> str:
 
 
 def not_on_copy(objects: list[dict[str, Any]], state: dict[str, Any]) -> dict[str, Any]:
-    """The snapshot's objects that the copy doesn't hold, by key. The copy refused them (e.g. a pod over
-    the namespace's quota), or a pod serves them (e.g. a webhook)."""
+    """The snapshot's objects that the copy doesn't hold, by key. The copy refused them, or a pod serves
+    them (e.g. a webhook)."""
     missing = {}
     for obj in objects:
         if key_of(obj) not in state:
