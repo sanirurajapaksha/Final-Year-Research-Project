@@ -7,11 +7,10 @@ When a module's switch is off, Argus uses that module's stand-in (standins.py) a
                                   to its rules. Unset (default): M2's rules only.
     ARGUS_M3 = on | off           on (default): M3 checks every write against the live cluster.
                                   off: every write is approved without a check.
-    ARGUS_M4 = on | off           off (default): M2 calls the one model from SREGym's --model.
-                                  on: the same model through M4's client, which records each call's
-                                  cost and keeps the run cap ARGUS_M4_RUN_CAP (OpenRouter credits;
-                                  unset records without capping). Needs ARGUS_M2_USE_LLM, the key and a
-                                  model; M3's calls don't go through it yet.
+    ARGUS_M4 = on | off           off (default): no run cap. on: the run cap ARGUS_M4_RUN_CAP
+                                  (OpenRouter credits; unset records without capping). Either way M2
+                                  calls the one model from SREGym's --model through M4's client, which
+                                  records each call's cost.
 The safety catch:
     ARGUS_APPLY_FIXES = on | off  on: writes that M3 approved run on the cluster.
                                   off (default): they are logged, not run.

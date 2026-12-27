@@ -51,7 +51,7 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 | `ARGUS_M1` | on | M1 builds the context from the telemetry | an empty context |
 | `ARGUS_M2_USE_LLM` | unset | M2 may ask the model (Doc D-11) | M2's rules only |
 | `ARGUS_M3` | on | M3 checks each write against the live cluster | every write approved without a check |
-| `ARGUS_M4` | off | the model from `--model` through M4's client: cost per call, run cap `ARGUS_M4_RUN_CAP` (credits). Needs `ARGUS_M2_USE_LLM` and a key | the model from `--model`, no cost record |
+| `ARGUS_M4` | off | the model from `--model` through M4's client: cost per call, run cap `ARGUS_M4_RUN_CAP` (credits). Needs `ARGUS_M2_USE_LLM` and a key | the same client and cost record, no run cap |
 | `ARGUS_APPLY_FIXES` | off | writes M3 approved run on the cluster | logged, not run |
 
 ## What happens in a run
@@ -78,7 +78,7 @@ M3's model answers are in `m3_llm_outputs.jsonl` in the same folder. They are no
 - **M1:** `collect_telemetry` in `standins.py` returns no telemetry yet. Live metrics, logs, traces and cluster state go there; `build_context` then runs as it is.
 - **M2:** nothing to wire. `diagnose` gets live reads and the run's model.
 - **M3:** nothing to wire. `gate.check` reads the live cluster through SREGym's proxy.
-- **M4:** `compress` and the execution handler (`handle_action`, `process_diagnosis`) already run as they are. The model router (`ARGUS_M4`) and the fix rounds (`fix_rounds` in `agent.py`) are stand-ins for now.
+- **M4:** `compress` and the execution handler (`handle_action`, `process_diagnosis`) already run as they are. The fix rounds (`fix_rounds` in `agent.py`) are a stand-in for now; no model router runs yet.
 
 Until M1's telemetry is plugged in, M2 has nothing to diagnose, so a run walks through every step but finds no root cause.
 
