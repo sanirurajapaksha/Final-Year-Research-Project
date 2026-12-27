@@ -2,7 +2,8 @@
 
 The prompts come from runs with ARGUS_M4_PROMPT_DIR set (see spend.py). Every model gets the same
 questions, each under its own cost cap. This compares replies and cost only: nothing here runs a
-command, so it can't say whether a reply would have solved the problem.
+command, so it can't say whether a reply would have solved the problem. "invalid" means the reply
+isn't JSON (cut off, for example); the fields aren't checked against the schema.
 
     python -m argus.orchestration.replay prompts.jsonl --model A --model B --cap 0.05 --out out.jsonl
 """
@@ -10,6 +11,7 @@ command, so it can't say whether a reply would have solved the problem.
 import argparse
 import json
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -20,22 +22,30 @@ from argus.orchestration.spend import BudgetStop, RoutingLLM
 SENT = ("prompt", "schema", "timeout_s", "max_tokens", "reasoning")
 
 
-def replay(rows: list[dict], models: list[str], cap: float) -> list[dict]:
-    """One result per model and saved prompt. A model that reaches its cap gets no more calls."""
-    results = []
+def status_of(reply: str) -> str:
+    if not reply:
+        return "empty"
+    try:
+        json.loads(reply)
+    except ValueError:
+        return "invalid"
+    return "ok"
+
+
+def replay(rows: list[dict], models: list[str], cap: float) -> Iterator[dict]:
+    """One result per model and saved prompt, as each arrives. A model at its cap gets no more calls."""
     for model in models:
         client = RoutingLLM(model, uuid.uuid4().hex, cap)
         for number, row in enumerate(rows):
             result = {"model": model, "row": number, "task": row["task"], "reply": "", "record": {}}
             try:
                 result["reply"], result["record"] = client.complete(**{key: row[key] for key in SENT})
-                result["status"] = "ok" if result["reply"] else "empty"
+                result["status"] = status_of(result["reply"])
             except BudgetStop as exc:
                 result["status"] = str(exc)
             except LLMError as exc:
                 result["status"] = f"error: {exc}"
-            results.append(result)
-    return results
+            yield result
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -47,8 +57,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     rows = [json.loads(line) for line in args.prompts.read_text(encoding="utf-8").splitlines() if line]
-    results = replay(rows, args.model, args.cap)
-    args.out.write_text("".join(json.dumps(r) + "\n" for r in results), encoding="utf-8")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    results = []
+    with args.out.open("w", encoding="utf-8") as file:  # opened before the first paid call
+        for result in replay(rows, args.model, args.cap):
+            file.write(json.dumps(result) + "\n")
+            file.flush()  # a later crash must not lose a reply that was paid for
+            results.append(result)
     for model in args.model:
         mine = [r for r in results if r["model"] == model]
         answered = sum(r["status"] == "ok" for r in mine)
