@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 
 from argus.contracts import GateDecision, ProposedAction, SafetyVerdict, SemanticContext, TelemetryBatch
 from argus.diagnosis.ports.fakes import NoLLM
-from argus.diagnosis.ports.openrouter import OpenRouterLLM
 
 
 def collect_telemetry(app: dict) -> TelemetryBatch:
@@ -37,8 +36,3 @@ def approve_unchecked(action: ProposedAction) -> SafetyVerdict:
         decision=GateDecision.APPROVE,
         reason="ARGUS_M3 is off: stand-in approves without checking",
     )
-
-
-def one_fixed_model(model: str) -> OpenRouterLLM:
-    """M4's stand-in router: every M2 call goes to the one model from SREGym's --model."""
-    return OpenRouterLLM(model)

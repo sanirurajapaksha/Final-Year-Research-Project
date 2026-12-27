@@ -59,20 +59,18 @@ def diagnosis_text(result: DiagnosisResult) -> str:
 
 
 def model_for_m2(switches: Switches, model: str, log: RunLog):
-    """M2's model client: the rules-only stand-in, or the one fixed model, through M4's client
-    when ARGUS_M4 is on."""
+    """M2's model client: the rules-only stand-in, or the one fixed model through M4's client.
+    The client records cost either way; ARGUS_M4 adds the run cap, so on and off runs compare."""
     if not switches.m2:
         return standins.rules_only()
     if not model or not os.environ.get("ARGUS_LLM_API_KEY"):
         note = "ARGUS_M2_USE_LLM is on, but the model or ARGUS_LLM_API_KEY is missing: M2 uses its rules"
         log.write("note", text=note)
         return standins.rules_only()
-    if switches.m4:
-        session_id = os.environ.get("SREGYM_ARTIFACT_ID") or uuid.uuid4().hex
-        cap = read_run_cap()
-        log.write("m4_client", session_id=session_id, run_cap=cap)
-        return RoutingLLM(model, session_id, cap)
-    return standins.one_fixed_model(model)
+    session_id = os.environ.get("SREGYM_ARTIFACT_ID") or uuid.uuid4().hex
+    cap = read_run_cap() if switches.m4 else None
+    log.write("m4_client", session_id=session_id, run_cap=cap)
+    return RoutingLLM(model, session_id, cap)
 
 
 def gate_for_m3(switches: Switches, settings: Settings):
