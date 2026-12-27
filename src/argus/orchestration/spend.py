@@ -71,7 +71,7 @@ class RoutingLLM:
         self.calls: list[dict] = []
 
     def escalate(self, verdicts) -> str:
-        """Move `fix` up if a BLOCK names a rule and has a counterexample. Returns that command, or "" if nothing moved."""
+        """Move `fix` up on a BLOCK with a rule and a counterexample. Returns that command, or ""."""
         if not self.strong_model or self.escalated:
             return ""
         for v in verdicts:
