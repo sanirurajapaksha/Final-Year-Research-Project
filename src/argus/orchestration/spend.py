@@ -1,7 +1,10 @@
 """M4's model client: every call is recorded with what it cost, under a per-run cap (Doc D-19).
 
-RoutingLLM answers M2's LLMClient port, so M2 uses it unchanged. For now every task goes to the one
-low-cost model it is given; escalation to a stronger model is not built.
+RoutingLLM answers M2's LLMClient port, so M2 uses it unchanged. Every task goes to the low-cost
+model it is given. With a stronger model set, one thing moves it up: M3 blocks a command, names a
+broken rule and gives a counterexample. From then on the `fix` task uses the stronger model. A block
+without those (M3 couldn't read the cluster, or timed out) doesn't move up. A block with them can
+still rest on a fact M3 didn't know and took the worst value for; that case does move up.
 
 The cap is in OpenRouter credits, as the reply's `usage.cost` is. A call's price is known only after
 the call, so the run can pass the cap by at most one call. A reply without a cost stops a capped run,
@@ -18,6 +21,7 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
+from argus.contracts import GateDecision
 from argus.diagnosis.ports.base import LLMUnavailable, T
 from argus.diagnosis.ports.openrouter import MAX_TOKENS, TIMEOUT_S, strict_schema
 from argus.diagnosis.prompts import PROMPTS
@@ -47,18 +51,34 @@ def token_record(usage: dict) -> dict:
 class RoutingLLM:
     """One run's model calls. `run_cap` is in OpenRouter credits; None records without capping."""
 
-    def __init__(self, model: str, session_id: str, run_cap: float | None = None) -> None:
+    def __init__(
+        self, model: str, session_id: str, run_cap: float | None = None, strong_model: str = ""
+    ) -> None:
         if not model:
             raise ValueError("model must be set")
         if run_cap is not None and not run_cap > 0:
             raise ValueError("run_cap must be a positive number of credits")
+        if strong_model and run_cap is None:
+            raise ValueError("a stronger model needs a run_cap")
         self.model = model
+        self.strong_model = strong_model
+        self.escalated = False
         self.session_id = session_id
         self.run_cap = None if run_cap is None else Decimal(str(run_cap))
         self.spent = Decimal(0)
         self.stopped = ""  # why the run stopped calling the model; empty while it may call
         self.usage = {"calls": 0, "failed": 0, "prompt_tokens": 0, "completion_tokens": 0}
         self.calls: list[dict] = []
+
+    def escalate(self, verdicts) -> str:
+        """Move `fix` up if a BLOCK names a rule and has a counterexample. Returns that command, or "" if nothing moved."""
+        if not self.strong_model or self.escalated:
+            return ""
+        for v in verdicts:
+            if v.decision == GateDecision.BLOCK and v.violated_invariants and v.counterexample:
+                self.escalated = True
+                return v.command
+        return ""
 
     def complete(
         self,
@@ -67,6 +87,7 @@ class RoutingLLM:
         timeout_s: float = TIMEOUT_S,
         max_tokens: int = MAX_TOKENS,
         reasoning: dict | None = None,
+        model: str = "",
     ) -> tuple[str, dict]:
         """complete_json under the cap. Returns (text, record of tokens and cost)."""
         if self.stopped:
@@ -74,7 +95,7 @@ class RoutingLLM:
         text, usage = complete_json(
             prompt,
             schema,
-            self.model,
+            model or self.model,
             timeout_s,
             max_tokens,
             reasoning=reasoning,
@@ -108,25 +129,26 @@ class RoutingLLM:
         prompt = request["prompt"]
         self._save_prompt({"session_id": self.session_id, "task": task} | request)
         self.usage["calls"] += 1
+        model = self.strong_model if task == "fix" and self.escalated else self.model
         try:
-            text, record = self.complete(**request)
+            text, record = self.complete(**request, model=model)
         except LLMError as exc:
             self.usage["failed"] += 1
-            self._keep(task, template.version, prompt, {}, f"error: {exc}", "error")
+            self._keep(task, template.version, model, prompt, {}, f"error: {exc}", "error")
             raise LLMUnavailable(f"{task}: {exc}") from exc
         self.usage["prompt_tokens"] += record["input_tokens"]
         self.usage["completion_tokens"] += record["output_tokens"]
         if not text:
             self.usage["failed"] += 1
-            self._keep(task, template.version, prompt, record, text, "empty")
+            self._keep(task, template.version, model, prompt, record, text, "empty")
             raise LLMUnavailable(f"{task}: empty reply, the token budget ran out before the answer")
         try:
             answer = schema.model_validate_json(text)
         except ValueError:
             self.usage["failed"] += 1
-            self._keep(task, template.version, prompt, record, text, "invalid")
+            self._keep(task, template.version, model, prompt, record, text, "invalid")
             raise
-        self._keep(task, template.version, prompt, record, text, "ok")
+        self._keep(task, template.version, model, prompt, record, text, "ok")
         return answer
 
     def _save_prompt(self, row: dict) -> None:
@@ -137,7 +159,9 @@ class RoutingLLM:
         with (Path(folder) / "prompts.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps(row) + "\n")
 
-    def _keep(self, task: str, version: str, prompt: str, record: dict, reply, status: str) -> None:
+    def _keep(
+        self, task: str, version: str, model: str, prompt: str, record: dict, reply, status: str
+    ) -> None:
         """One call, in the shape M2's client keeps it (the run log reads it), plus the cost record."""
         usage = {}
         if record:
@@ -146,7 +170,7 @@ class RoutingLLM:
             {
                 "task": task,
                 "prompt_version": version,
-                "model": self.model,
+                "model": model,
                 "session_id": self.session_id,
                 "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16],
                 "prompt_chars": len(prompt),

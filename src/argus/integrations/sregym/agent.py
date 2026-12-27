@@ -23,7 +23,12 @@ from argus.diagnosis.core.config import DiagnosisConfig
 from argus.diagnosis.service import diagnose
 from argus.integrations.sregym import conductor, kube, standins
 from argus.integrations.sregym.runlog import RunLog, open_runlog
-from argus.integrations.sregym.switches import Switches, read_run_cap, read_switches
+from argus.integrations.sregym.switches import (
+    Switches,
+    read_run_cap,
+    read_strong_model,
+    read_switches,
+)
 from argus.orchestration.pipeline import process_diagnosis
 from argus.orchestration.service import compress
 from argus.orchestration.spend import RoutingLLM
@@ -69,8 +74,9 @@ def model_for_m2(switches: Switches, model: str, log: RunLog):
         return standins.rules_only()
     session_id = os.environ.get("SREGYM_ARTIFACT_ID") or uuid.uuid4().hex
     cap = read_run_cap() if switches.m4 else None
-    log.write("m4_client", session_id=session_id, run_cap=cap)
-    return RoutingLLM(model, session_id, cap)
+    strong = read_strong_model() if switches.m4 else ""
+    log.write("m4_client", session_id=session_id, run_cap=cap, strong_model=strong)
+    return RoutingLLM(model, session_id, cap, strong)
 
 
 def gate_for_m3(switches: Switches, settings: Settings):
@@ -103,6 +109,10 @@ class M2Seam:
     ) -> DiagnosisResult:
         if feedback:
             self.blocked.extend(feedback)
+            escalate = getattr(self.model_client, "escalate", None)  # M4's client only
+            command = escalate(feedback) if escalate else ""
+            if command:
+                self.log.write("escalation", command=command, model=self.model_client.strong_model)
         result = diagnose(
             context, list(self.blocked), config=self.config, llm=self.model_client, reads=self.reads
         )

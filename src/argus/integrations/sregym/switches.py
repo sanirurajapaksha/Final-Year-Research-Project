@@ -10,7 +10,9 @@ When a module's switch is off, Argus uses that module's stand-in (standins.py) a
     ARGUS_M4 = on | off           off (default): no run cap. on: the run cap ARGUS_M4_RUN_CAP
                                   (OpenRouter credits; unset records without capping). Either way M2
                                   calls the one model from SREGym's --model through M4's client, which
-                                  records each call's cost.
+                                  records each call's cost. With ARGUS_M4_STRONG_MODEL also set (needs
+                                  the cap), `fix` moves to that model after M3 blocks with a broken
+                                  rule and a counterexample.
 The safety catch:
     ARGUS_APPLY_FIXES = on | off  on: writes that M3 approved run on the cluster.
                                   off (default): they are logged, not run.
@@ -52,6 +54,11 @@ def read_switches() -> Switches:
         m4=_on("ARGUS_M4", "off"),
         apply_fixes=_on("ARGUS_APPLY_FIXES", "off"),
     )
+
+
+def read_strong_model() -> str:
+    """ARGUS_M4_STRONG_MODEL, an OpenRouter model id; empty means M4 never moves up."""
+    return os.environ.get("ARGUS_M4_STRONG_MODEL", "").strip()
 
 
 def read_run_cap() -> float | None:
