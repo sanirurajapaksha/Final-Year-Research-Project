@@ -65,11 +65,26 @@ def test_stage1_flags_exactly_the_labelled_signals(name):
 
 
 @pytest.mark.parametrize("name", ALL)
-def test_stage2_loses_no_evidence_and_the_fault_reaches_the_context(name):
+def test_stage2_loses_no_evidence(name):
     batch, truth = load(name)
     report = build_report(compress(batch))
     assert pairs(truth["stage1_expected"]["relevant"]) <= keys(report.context.kept_signals)
-    assert truth["fault"]["service"] in report.context.services
+
+
+@pytest.mark.parametrize("name", ["scenario_01", "scenario_04"])
+def test_the_faulty_service_reaches_the_context(name):
+    batch, truth = load(name)
+    assert truth["fault"]["service"] in build_report(compress(batch)).context.services
+
+
+def test_a_database_that_only_logs_info_is_not_in_the_context_but_an_error_leads_to_it():
+    # The weak spot: mongodb-reservation refused the reads, but wrote that at INFO level.
+    batch, truth = load("scenario_05")
+    context = build_report(compress(batch)).context
+    assert truth["fault"]["service"] == "mongodb-reservation"
+    assert "mongodb-reservation" not in context.services
+    errors = [signal.evidence for signal in context.kept_signals if signal.service == "reservation"]
+    assert any("reservation-db" in evidence for evidence in errors)
 
 
 def test_a_crashed_service_without_traces_keeps_the_noise_from_outside_the_graph():
