@@ -46,7 +46,7 @@ Owner: Minidu Weerasinghe
 
 ## What it doesn't show
 - The scenarios are synthetic and few, and were chosen because they are hard for M1. The averages are not an estimate of how M1 does on real incidents.
-- Claude Code wrote the new scenarios and labels for Minidu, and had read M1's code first. Saniru reviewed the labels on 2026-12-28; the two label notes above come from that review.
+- Claude Code wrote the new scenarios and labels for Minidu, and had read M1's code first. The labels were checked on 2026-12-28 in Saniru's PR review, which was done with Claude Code; the two label notes above come from that review. No person has checked every label yet.
 - M2 wasn't run, so this doesn't say whether the noise left in the context leads to a wrong diagnosis.
 
 ## Next
