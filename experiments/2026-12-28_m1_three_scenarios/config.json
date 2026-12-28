@@ -1,6 +1,6 @@
 {
   "command": "python experiments/2026-12-28_m1_three_scenarios/run.py",
-  "commit": "30e2d3ff4a8f3e70acde100cfa93aae61211fc83",
+  "commit": "4cf454d2d347fcdbcba1a601f5c81d66e926417a",
   "uncommitted_changes_outside_this_folder": false,
   "python": "3.12.10",
   "pydantic": "2.13.4",
@@ -11,7 +11,7 @@
     "data/fixtures/m1/scenario_04/telemetry.json": "e3fc4e452e78608e1a494540bee58e3a20100ccdf0b749c789743b21dcae2865",
     "data/fixtures/m1/scenario_04/ground_truth.json": "c566678800f32a7ed98ee65b7cd119a378676bfe288a8406cf18097008e384fa",
     "data/fixtures/m1/scenario_05/telemetry.json": "28d0e97dec4909464dd06b9fe687add361c1869749a2644411b5b1020e94d06a",
-    "data/fixtures/m1/scenario_05/ground_truth.json": "a4c724a3f7db2549918a1268482de9c4228aec4297e647c1ed8fa3bad9573d4d"
+    "data/fixtures/m1/scenario_05/ground_truth.json": "196ca1957a1b24cbb7bc7eaba694c6d24ed6d9b1983821ea55c8163b684e2c1a"
   },
   "model": "None; M1 makes no model calls."
 }

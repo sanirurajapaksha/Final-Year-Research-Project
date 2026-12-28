@@ -189,7 +189,7 @@
     },
     "scenario_05": {
       "provenance": "synthetic (hand-written, modelled on revoked MongoDB permissions in DeathStarBench Hotel Reservation; not recorded from a cluster)",
-      "fault_service": "reservation",
+      "fault_service": "mongodb-reservation",
       "spans": 8,
       "stage1_input_signals": 28,
       "labelled_evidence": 6,
@@ -211,7 +211,7 @@
           "nrr": 0.679,
           "labelled_nrr": 0.773,
           "false_prune_rate": 0.333,
-          "fault_service_in_context": true,
+          "fault_service_in_context": false,
           "context_services": [
             "frontend",
             "jaeger",
@@ -228,7 +228,7 @@
           "nrr": 0.679,
           "labelled_nrr": 0.773,
           "false_prune_rate": 0.333,
-          "fault_service_in_context": true,
+          "fault_service_in_context": false,
           "context_services": [
             "frontend",
             "jaeger",
@@ -248,7 +248,7 @@
       },
       "traces_and_error_logs_only": {
         "kept_signals": 5,
-        "fault_service_in_context": true,
+        "fault_service_in_context": false,
         "context_services": [
           "frontend",
           "jaeger",
