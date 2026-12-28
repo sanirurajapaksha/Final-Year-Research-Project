@@ -130,8 +130,11 @@ def context_from_m1(switches: Switches, app: dict, log: RunLog) -> SemanticConte
         context=context.model_dump(mode="json"),
     )
     say(f"M1: {len(batch.records)} records, {len(context.kept_signals)} signals kept. {context.notes}")
-    if not batch.records:
-        say("WARNING: M1 is on but got no telemetry, so this run is no different from one with M1 off")
+    if all(record["kind"] == "k8s" for record in batch.records):
+        if context.kept_signals:
+            say("WARNING: M1 got no traces and no error logs, only pod status")
+        else:
+            say("WARNING: M1 is on but got no telemetry, so this run is no different from one with M1 off")
     return context
 
 

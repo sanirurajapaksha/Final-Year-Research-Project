@@ -1,7 +1,12 @@
-"""M1's live telemetry under SREGym: traces from Jaeger and error logs from Loki, as contract records.
+"""M1's live telemetry under SREGym: pod status, traces from Jaeger and error logs from Loki, as contract
+records.
 
-It uses the same read-only MCP tools SREGym gives every agent (mcp.py). The tools have limits that
-shape what is read here:
+Pod status is one `kubectl get pods` per namespace of the app, through SREGym's own proxy (kube.py). A
+database sends no traces, so when it crashes this is often the only place that says so. Only names, states
+and restart counts are kept: a pod's spec can hold secrets, so its text never reaches the run log.
+
+Traces and logs come from the same read-only MCP tools SREGym gives every agent (mcp.py). The tools have
+limits that shape what is read here:
 - Jaeger's get_traces returns only the newest 20 traces that touch a service, so every service is asked
   for, and the traces they share are kept once.
 - Loki's get_logs returns only the newest 100 lines of the whole answer, so one loud pod can hide the
@@ -18,24 +23,28 @@ alert_time is when the collection finished. SREGym starts the agent with the fau
 gives no alert time. On a busy app the newest 20 traces cover less than a second, so an earlier
 alert_time would leave them all outside M1's window.
 
-Not collected yet: pod status and Prometheus metrics.
+Not collected yet: Prometheus metrics, and other Kubernetes objects such as Deployments. So a pod that runs
+but isn't ready reads as Running, and a service scaled to zero has no pod to show.
 """
 
 import ast
+import json
 import math
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from argus.context.sdg import DEFAULT_LOOKBACK
-from argus.contracts import LogRecord, Span, SpanKind, TelemetryBatch
+from argus.contracts import K8sEntity, LogRecord, Span, SpanKind, TelemetryBatch
 from argus.diagnosis.loop.logs import ERROR_LEVELS, FAILURES, FATAL_LEVELS, VARYING, error_line, parsed
 from argus.diagnosis.prompts import clean
-from argus.integrations.sregym import mcp
+from argus.integrations.sregym import kube, mcp
 from argus.integrations.sregym.runlog import RunLog
 
 BUDGET_S = 120.0  # no new tool call after this long: the run has a time limit of its own
-LOG_BUDGET_S = 45.0  # the logs' share. They are read first, so many slow trace calls can't use it up
+POD_BUDGET_S = 20.0  # the pods' share. They are read first: it is one quick call per namespace
+LOG_BUDGET_S = 45.0  # the logs' share. They are read next, so many slow trace calls can't use it up
 CALL_TIMEOUT_S = 60.0
 TRACE_MINUTES = int(DEFAULT_LOOKBACK.total_seconds() // 60)  # M1 uses no span older than this
 LOG_MINUTES = 10  # as far back as M2's own log reads: a crash-looping pod may log only every 5 minutes
@@ -46,6 +55,11 @@ ZONE_STEP = timedelta(minutes=30)
 CLOCK_SKEW = timedelta(minutes=2)  # how far ahead of ours the server's clock may be
 NEAR_UTC = timedelta(minutes=30)  # the time zones closest to UTC are an hour away from it
 MESSAGE_CHARS = 300  # enough for a wrapped Go error, whose cause comes last
+
+MAX_RESTARTS = 2**31 - 1  # the most Kubernetes can count; M1 can't work with a number of any size
+
+# A container waiting for one of these is only starting.
+STARTING = {"ContainerCreating", "PodInitializing"}
 
 # Not part of the app: the load generators, which SREGym hides from agents, and Jaeger's own traces.
 NOT_THE_APP = re.compile(r"^(?:load-?generator|locust-fetcher|wrk2-job|jaeger(?:-.*)?)$")
@@ -69,19 +83,23 @@ POD_SUFFIX = re.compile(rf"(?:-{_RANDOM}{{6,10}}-{_RANDOM}{{5}}|-\d+|-{_RANDOM}{
 
 
 def collect_telemetry(app: dict, log: RunLog) -> TelemetryBatch:
-    """The app's traces and error logs right now; M4 compresses them, then M1 reads them.
+    """The app's pods, traces and error logs right now; M4 compresses them, then M1 reads them.
 
-    A source that fails is skipped and logged, so the run goes on with what the other gave.
+    A source that fails is skipped and logged, so the run goes on with what the others gave.
     """
     tools = _Tools(log)
-    tools.budget_s = min(LOG_BUDGET_S, BUDGET_S)
-    logs, lines_read = _error_logs(tools, app.get("namespaces") or [app["namespace"]])
-    tools.budget_s = BUDGET_S
+    namespaces = app.get("namespaces") or [app["namespace"]]
+    tools.allow(POD_BUDGET_S)
+    pods = _pods(tools, namespaces)
+    tools.allow(LOG_BUDGET_S)
+    logs, lines_read = _error_logs(tools, namespaces)
+    tools.allow(BUDGET_S)
     spans, services = _traces(tools)
-    logs, spans = list(filter(_can_be_written, logs)), list(filter(_can_be_written, spans))
+    pods, logs, spans = (list(filter(_can_be_written, records)) for records in (pods, logs, spans))
     finished = datetime.now(UTC)
     log.write(
         "telemetry",
+        pods=len(pods),
         spans=len(spans),
         traces=len({span.trace_id for span in spans}),
         services=services,
@@ -97,11 +115,11 @@ def collect_telemetry(app: dict, log: RunLog) -> TelemetryBatch:
         source="sregym",
         collected_at=finished,
         alert_time=finished,
-        records=[record.model_dump(mode="json") for record in [*spans, *logs]],
+        records=[record.model_dump(mode="json") for record in [*pods, *spans, *logs]],
     )
 
 
-def _can_be_written(record: LogRecord | Span) -> bool:
+def _can_be_written(record: K8sEntity | LogRecord | Span) -> bool:
     """False for a record with half a character in it (a lone surrogate): it has no UTF-8 form, so it would
     stop M4's compress and the run log."""
     try:
@@ -111,8 +129,12 @@ def _can_be_written(record: LogRecord | Span) -> bool:
     return True
 
 
+class _CallFailed(RuntimeError):
+    """A call that ran and reported a failure."""
+
+
 class _Tools:
-    """The tool calls of one collection: each is logged, and none starts after the time budget."""
+    """The calls of one collection: each is logged, and none starts after the time budget."""
 
     def __init__(self, log: RunLog) -> None:
         self.log = log
@@ -121,8 +143,22 @@ class _Tools:
         self.failed = 0
         self.out_of_time: set[str] = set()  # the servers with calls left out for lack of time
 
+    def allow(self, seconds: float) -> None:
+        """Give the next source this long from now, within the whole collection's budget."""
+        self.budget_s = min(time.monotonic() - self.started + seconds, BUDGET_S)
+
     def call(self, server: str, tool: str, **arguments) -> str | None:
-        """The tool's text, or None when it failed or there was no time left to call it."""
+        """An MCP tool's text, or None when it failed or there was no time left to call it."""
+
+        def ask(timeout_s: float) -> str:
+            text = mcp.call_tool(server, tool, arguments, timeout_s=timeout_s)
+            if TOOL_FAILURE.match(text):
+                raise _CallFailed(text)
+            return text
+
+        return self._timed(server, tool, arguments, ask)
+
+    def _timed(self, server: str, tool: str, arguments: dict, ask: Callable[[float], str]) -> str | None:
         left = self.budget_s - (time.monotonic() - self.started)
         if left <= 0:
             self.out_of_time.add(server)
@@ -130,11 +166,9 @@ class _Tools:
         text, error = None, ""
         before = time.monotonic()
         try:
-            text = mcp.call_tool(server, tool, arguments, timeout_s=min(left, CALL_TIMEOUT_S))
-            if TOOL_FAILURE.match(text):
-                text, error = None, text[:MESSAGE_CHARS]
-        except mcp.McpError as exc:
-            error = str(exc)[:MESSAGE_CHARS]
+            text = ask(min(left, CALL_TIMEOUT_S))
+        except (mcp.McpError, _CallFailed, OSError, UnicodeError) as exc:
+            error = str(exc)[:MESSAGE_CHARS] or type(exc).__name__
         if error:
             self.failed += 1
         self.log.write(
@@ -162,9 +196,94 @@ class _Tools:
             error = f"expected a list, got {type(value).__name__}"
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
             error = f"unreadable: {type(exc).__name__}"
+        self._unreadable(server, tool, arguments, error)
+        return []
+
+    def pods(self, namespace: str) -> list:
+        """The namespace's pods as Kubernetes describes them, or an empty list."""
+        arguments = {"namespace": namespace}
+
+        def ask(timeout_s: float) -> str:
+            command = f"kubectl get pods -n {namespace} -o json"
+            ok, text = kube.run_kubectl(command, kube.SREGYM_CONTEXT, timeout_s)
+            if not ok:
+                raise _CallFailed(text)
+            return text
+
+        text = self._timed("kubernetes", "get_pods", arguments, ask)
+        if text is None:
+            return []
+        try:
+            items = json.loads(text)["items"]
+            if isinstance(items, list):
+                return items
+            error = f"expected a list, got {type(items).__name__}"
+        except (ValueError, LookupError, TypeError, RecursionError) as exc:
+            error = f"unreadable: {type(exc).__name__}"
+        self._unreadable("kubernetes", "get_pods", arguments, error)
+        return []
+
+    def _unreadable(self, server: str, tool: str, arguments: dict, error: str) -> None:
         self.failed += 1
         self.log.write("telemetry_unreadable", server=server, tool=tool, arguments=arguments, error=error)
-        return []
+
+
+# ---------- pods ----------
+
+
+def _pods(tools: _Tools, namespaces: list[str]) -> list[K8sEntity]:
+    """The app's pods, except finished ones and those being deleted. A pod it can't read is left out."""
+    found = []
+    for namespace in namespaces:
+        for item in tools.pods(namespace):
+            try:
+                pod = read_pod(item, namespace, datetime.now(UTC))
+            except (LookupError, TypeError, AttributeError, ValueError, OverflowError):
+                continue  # pydantic's errors are ValueErrors
+            if pod is not None:
+                found.append(pod)
+    return found
+
+
+def read_pod(item: dict, namespace: str, now: datetime) -> K8sEntity | None:
+    """One pod as a contract record, or None when it says nothing about the app's health."""
+    meta, status = item["metadata"], item["status"]
+    service = service_of({"pod": meta["name"]})
+    if meta.get("deletionTimestamp") or status["phase"] == "Succeeded" or NOT_THE_APP.match(service):
+        return None
+    containers = status.get("containerStatuses") or []
+    restarts = sum(int(container.get("restartCount") or 0) for container in containers)
+    return K8sEntity(
+        service=service,
+        name=meta["name"],
+        namespace=namespace,
+        resource="Pod",
+        status=_pod_status(status, containers, now),
+        restart_count=min(restarts, MAX_RESTARTS),
+    )
+
+
+def _pod_status(status: dict, containers: list[dict], now: datetime) -> str:
+    """The state that says most about the pod, as the contract asks: what a container is stuck on, then how
+    one ended, then the phase. A container that runs again counts as ended only if that was inside M1's
+    window: most apps restart a few times while they are being deployed."""
+    every = [*(status.get("initContainerStatuses") or []), *containers]
+    states = [container.get("state") or {} for container in every]
+    waiting = [state["waiting"].get("reason") for state in states if state.get("waiting")]
+    ended = [state["terminated"] for state in states if state.get("terminated")]
+    last = [(container.get("lastState") or {}).get("terminated") or {} for container in every]
+    ended += [exit_ for exit_ in last if _is_recent(exit_.get("finishedAt"), now)]
+    reasons = [reason for reason in waiting if reason and reason not in STARTING]
+    reasons += [exit_["reason"] for exit_ in ended if exit_.get("reason") not in (None, "Completed")]
+    reasons += [reason for reason in waiting if reason]
+    return reasons[0] if reasons else status["phase"]
+
+
+def _is_recent(stamp: str | None, now: datetime) -> bool:
+    try:
+        return now - datetime.fromisoformat(stamp) <= DEFAULT_LOOKBACK
+    except (TypeError, ValueError):
+        return False  # no time, or one that can't be read
 
 
 # ---------- traces ----------
