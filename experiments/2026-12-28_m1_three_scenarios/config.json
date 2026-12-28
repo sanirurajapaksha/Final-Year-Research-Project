@@ -1,0 +1,17 @@
+{
+  "command": "python experiments/2026-12-28_m1_three_scenarios/run.py",
+  "commit": "30e2d3ff4a8f3e70acde100cfa93aae61211fc83",
+  "uncommitted_changes_outside_this_folder": false,
+  "python": "3.12.10",
+  "pydantic": "2.13.4",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "input_sha256": {
+    "data/fixtures/m1/scenario_01/telemetry.json": "72beae15faa4debe6de965b106d298c62b3300e3a9d550482919a9a87d6a15c7",
+    "data/fixtures/m1/scenario_01/ground_truth.json": "f255d19cd4e4b01c688fbfdb6683edca5e4f38e28c3d940692abae1aa667e6d2",
+    "data/fixtures/m1/scenario_04/telemetry.json": "e3fc4e452e78608e1a494540bee58e3a20100ccdf0b749c789743b21dcae2865",
+    "data/fixtures/m1/scenario_04/ground_truth.json": "c566678800f32a7ed98ee65b7cd119a378676bfe288a8406cf18097008e384fa",
+    "data/fixtures/m1/scenario_05/telemetry.json": "28d0e97dec4909464dd06b9fe687add361c1869749a2644411b5b1020e94d06a",
+    "data/fixtures/m1/scenario_05/ground_truth.json": "a4c724a3f7db2549918a1268482de9c4228aec4297e647c1ed8fa3bad9573d4d"
+  },
+  "model": "None; M1 makes no model calls."
+}
