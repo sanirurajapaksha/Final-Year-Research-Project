@@ -65,7 +65,7 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 There's one JSON line per event:
 - `run_start`: the switches and the model;
 - `kube_context`, `problem`: the cluster check, and the app and stage;
-- `telemetry_call`: each Jaeger or Loki call: whether it worked, how long it took and how much it returned;
+- `telemetry_call`: each `kubectl get`, Jaeger or Loki call: whether it worked, how long it took and how much it returned;
 - `telemetry`: what was collected: spans, traces, services, log records, failed calls, seconds;
 - `context`: what M1 produced;
 - `diagnosis`: what M2 returned;
@@ -77,7 +77,7 @@ There's one JSON line per event:
 M3's model answers are in `m3_llm_outputs.jsonl` in the same folder. They are not in the token totals.
 
 ## Where each module plugs in
-- **M1:** `collect_telemetry` in `telemetry.py` reads traces (Jaeger) and error logs (Loki); `build_context` then runs as it is. Pod status and Prometheus metrics are not collected yet.
+- **M1:** `collect_telemetry` in `telemetry.py` reads traces (Jaeger) and error logs (Loki), and shows the app's own IP addresses by name (`kubectl`); `build_context` then runs as it is. Pod status and Prometheus metrics are not collected yet.
 - **M2:** nothing to wire. `diagnose` gets live reads and the run's model.
 - **M3:** nothing to wire. `gate.check` reads the live cluster through SREGym's proxy.
 - **M4:** `compress` and the execution handler (`handle_action`, `process_diagnosis`) already run as they are. The model router (`ARGUS_M4`) and the fix rounds (`fix_rounds` in `agent.py`) are stand-ins for now.
@@ -85,7 +85,8 @@ M3's model answers are in `m3_llm_outputs.jsonl` in the same folder. They are no
 ## Check that M1 got telemetry
 Before you compare runs with `ARGUS_M1` on and off, look at the `telemetry` line in the run log of the M1-on run:
 - `spans` and `log_records` should not both be 0. If they are, M1 gave M2 nothing and the two runs are the same; Argus also prints a warning.
-- `failed_calls` should be 0 and `out_of_time` empty. If not, the `telemetry_call` lines say what failed, and `out_of_time` names the source that ran out of time (`loki` for logs, `jaeger` for traces).
+- There should be no `m1_failed` line. If there is one, M1 crashed and the run went on without it, so don't count it as an M1-on run.
+- `failed_calls` should be 0 and `out_of_time` empty. If not, the `telemetry_call` lines say what failed, and `out_of_time` names the source that ran out of time (`kubernetes` for the app's addresses, `loki` for logs, `jaeger` for traces).
 - `newest_span` should be close to the line's own `time`. M1 only uses spans from the 5 minutes before the collection ended.
 
 Limits to know about: Jaeger's tool gives only the newest 20 traces per service, and Loki's only the newest 100 lines per query, so M1 sees a sample, not everything.

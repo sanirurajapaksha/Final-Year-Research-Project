@@ -10,6 +10,7 @@ The modules are called through their own entry points; none of their code is cha
 
 import os
 import sys
+import traceback
 import uuid
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -120,9 +121,14 @@ def context_from_m1(switches: Switches, app: dict, log: RunLog) -> SemanticConte
         context = standins.empty_context()
         log.write("context", records=0, compressed_bytes=0, context=context.model_dump(mode="json"))
         return context
-    batch = collect_telemetry(app, log)
-    compressed = compress(batch)
-    context = build_context(compressed)
+    try:
+        batch = collect_telemetry(app, log)
+        compressed = compress(batch)
+        context = build_context(compressed)
+    except Exception as exc:  # whatever M1 can't handle must not cost the run its diagnosis
+        log.write("m1_failed", error=type(exc).__name__, trace=traceback.format_tb(exc.__traceback__))
+        say(f"WARNING: M1 failed ({type(exc).__name__}), so this run goes on as if M1 were off")
+        return standins.empty_context()
     log.write(
         "context",
         records=len(batch.records),
