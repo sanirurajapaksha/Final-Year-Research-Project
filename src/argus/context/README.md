@@ -32,4 +32,6 @@
 - `experiments/2026-10-11_m1_stage1_nrr/`: Stage 1 alone.
 - `experiments/2026-10-18_m1_stage2_failing_path/`: Stage 2 removes the 3 noise signals that Stage 1 keeps, with no evidence lost.
 
-**Tests:** `tests/unit/context/`, and `tests/integration/test_m1_reads_m4_output.py` for reading M4's real output. The dashboard is tested in `tests/integration/test_demo.py` and `test_demo_app.py`.
+**Live telemetry (SREGym):** `collect_telemetry` in `src/argus/integrations/sregym/telemetry.py` reads traces from Jaeger and error logs from Loki. Pod status and Prometheus metrics are not collected yet. How to run it: `docs/sregym/run-argus.md`.
+
+**Tests:** `tests/unit/context/`, and `tests/integration/test_m1_reads_m4_output.py` for reading M4's real output. The dashboard is tested in `tests/integration/test_demo.py` and `test_demo_app.py`, and the live telemetry in `test_sregym_mcp.py` and `test_sregym_telemetry.py`.
