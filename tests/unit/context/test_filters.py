@@ -1,4 +1,5 @@
 from collections import Counter
+from datetime import UTC, datetime
 
 import pytest
 
@@ -87,3 +88,31 @@ def test_k8s_signal_without_any_timestamped_record_fails_loudly():
     )
     with pytest.raises(IngestError, match="timestamped"):
         extract_anomalies(telemetry)
+
+
+def pod_record(status):
+    return {
+        "kind": "k8s",
+        "service": "cart",
+        "name": "cart-0",
+        "namespace": "default",
+        "resource": "Pod",
+        "status": status,
+    }
+
+
+@pytest.mark.parametrize("status", ["ImagePullBackOff", "CreateContainerConfigError", "Pending"])
+def test_a_pod_that_cannot_start_is_flagged(status):
+    (signal,) = extract_anomalies(parse_records([pod_record(status)]), alert_time=datetime(2026, 12, 28))
+    assert signal.name == status
+
+
+@pytest.mark.parametrize("status", ["Running", "ContainerCreating", "Available"])
+def test_a_pod_that_runs_or_is_starting_is_not_flagged(status):
+    assert extract_anomalies(parse_records([pod_record(status)])) == []
+
+
+def test_pods_alone_are_dated_by_the_alert():
+    alert = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
+    (signal,) = extract_anomalies(parse_records([pod_record("CrashLoopBackOff")]), alert_time=alert)
+    assert signal.timestamp == alert
