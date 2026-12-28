@@ -1,0 +1,287 @@
+{
+  "n_scenarios": 3,
+  "scenarios": {
+    "scenario_01": {
+      "provenance": "synthetic (hand-written, modelled on the Stratus CART_ADDR example; not recorded from a cluster)",
+      "fault_service": "cart",
+      "spans": 6,
+      "stage1_input_signals": 21,
+      "labelled_evidence": 5,
+      "evidence_below_stage1": 0,
+      "labelled_noise": 16,
+      "strategies": {
+        "no_filter": {
+          "kept_signals": 21,
+          "kept_evidence": 5,
+          "kept_noise": 16,
+          "nrr": 0.0,
+          "labelled_nrr": 0.0,
+          "false_prune_rate": 0.0
+        },
+        "stage1": {
+          "kept_signals": 8,
+          "kept_evidence": 5,
+          "kept_noise": 3,
+          "nrr": 0.619,
+          "labelled_nrr": 0.812,
+          "false_prune_rate": 0.0,
+          "fault_service_in_context": true,
+          "context_services": [
+            "cart",
+            "frontend",
+            "metrics-server",
+            "product-catalog"
+          ]
+        },
+        "failing_path": {
+          "kept_signals": 5,
+          "kept_evidence": 5,
+          "kept_noise": 0,
+          "nrr": 0.762,
+          "labelled_nrr": 1.0,
+          "false_prune_rate": 0.0,
+          "fault_service_in_context": true,
+          "context_services": [
+            "cart",
+            "frontend"
+          ]
+        }
+      },
+      "failing_path": {
+        "failing_services": [
+          "cart",
+          "frontend"
+        ],
+        "entry_point": "frontend",
+        "dependencies": [
+          [
+            "frontend",
+            "cart"
+          ]
+        ],
+        "pruned": [
+          {
+            "service": "product-catalog",
+            "name": "memory_utilization",
+            "reason": "in the call graph but not on the failing path"
+          },
+          {
+            "service": "metrics-server",
+            "name": "log_error",
+            "reason": "not in the call graph"
+          },
+          {
+            "service": "metrics-server",
+            "name": "restart_count",
+            "reason": "not in the call graph"
+          }
+        ],
+        "notes": "Stage 2 kept 5 of 8 Stage 1 anomalies (27 records, 6 spans in the window)."
+      },
+      "traces_and_error_logs_only": {
+        "kept_signals": 3,
+        "fault_service_in_context": true,
+        "context_services": [
+          "cart",
+          "frontend"
+        ]
+      }
+    },
+    "scenario_04": {
+      "provenance": "synthetic (hand-written, modelled on a memory limit that is too low for redis-cart in Online Boutique; not recorded from a cluster)",
+      "fault_service": "redis-cart",
+      "spans": 17,
+      "stage1_input_signals": 32,
+      "labelled_evidence": 12,
+      "evidence_below_stage1": 3,
+      "labelled_noise": 20,
+      "strategies": {
+        "no_filter": {
+          "kept_signals": 32,
+          "kept_evidence": 12,
+          "kept_noise": 20,
+          "nrr": 0.0,
+          "labelled_nrr": 0.0,
+          "false_prune_rate": 0.0
+        },
+        "stage1": {
+          "kept_signals": 14,
+          "kept_evidence": 9,
+          "kept_noise": 5,
+          "nrr": 0.562,
+          "labelled_nrr": 0.75,
+          "false_prune_rate": 0.25,
+          "fault_service_in_context": true,
+          "context_services": [
+            "ad",
+            "cart",
+            "checkout",
+            "frontend",
+            "metrics-server",
+            "node-exporter",
+            "recommendation",
+            "redis-cart"
+          ]
+        },
+        "failing_path": {
+          "kept_signals": 12,
+          "kept_evidence": 9,
+          "kept_noise": 3,
+          "nrr": 0.625,
+          "labelled_nrr": 0.85,
+          "false_prune_rate": 0.25,
+          "fault_service_in_context": true,
+          "context_services": [
+            "cart",
+            "checkout",
+            "frontend",
+            "metrics-server",
+            "node-exporter",
+            "redis-cart"
+          ]
+        }
+      },
+      "failing_path": {
+        "failing_services": [
+          "cart",
+          "checkout",
+          "frontend"
+        ],
+        "entry_point": "frontend",
+        "dependencies": [
+          [
+            "checkout",
+            "cart"
+          ],
+          [
+            "frontend",
+            "cart"
+          ],
+          [
+            "frontend",
+            "checkout"
+          ]
+        ],
+        "pruned": [
+          {
+            "service": "recommendation",
+            "name": "cpu_utilization",
+            "reason": "in the call graph but not on the failing path"
+          },
+          {
+            "service": "ad",
+            "name": "log_error",
+            "reason": "in the call graph but not on the failing path"
+          }
+        ],
+        "notes": "Stage 2 kept 12 of 14 Stage 1 anomalies (49 records, 17 spans in the window). 2 failed call(s) had no span from the callee, so anomalies from services outside the call graph were kept."
+      },
+      "traces_and_error_logs_only": {
+        "kept_signals": 5,
+        "fault_service_in_context": false,
+        "context_services": [
+          "cart",
+          "checkout",
+          "frontend",
+          "metrics-server"
+        ]
+      }
+    },
+    "scenario_05": {
+      "provenance": "synthetic (hand-written, modelled on revoked MongoDB permissions in DeathStarBench Hotel Reservation; not recorded from a cluster)",
+      "fault_service": "mongodb-reservation",
+      "spans": 8,
+      "stage1_input_signals": 28,
+      "labelled_evidence": 6,
+      "evidence_below_stage1": 2,
+      "labelled_noise": 22,
+      "strategies": {
+        "no_filter": {
+          "kept_signals": 28,
+          "kept_evidence": 6,
+          "kept_noise": 22,
+          "nrr": 0.0,
+          "labelled_nrr": 0.0,
+          "false_prune_rate": 0.0
+        },
+        "stage1": {
+          "kept_signals": 9,
+          "kept_evidence": 4,
+          "kept_noise": 5,
+          "nrr": 0.679,
+          "labelled_nrr": 0.773,
+          "false_prune_rate": 0.333,
+          "fault_service_in_context": false,
+          "context_services": [
+            "frontend",
+            "jaeger",
+            "kube-proxy",
+            "memcached-profile",
+            "profile",
+            "reservation"
+          ]
+        },
+        "failing_path": {
+          "kept_signals": 9,
+          "kept_evidence": 4,
+          "kept_noise": 5,
+          "nrr": 0.679,
+          "labelled_nrr": 0.773,
+          "false_prune_rate": 0.333,
+          "fault_service_in_context": false,
+          "context_services": [
+            "frontend",
+            "jaeger",
+            "kube-proxy",
+            "memcached-profile",
+            "profile",
+            "reservation"
+          ]
+        }
+      },
+      "failing_path": {
+        "failing_services": [],
+        "entry_point": null,
+        "dependencies": [],
+        "pruned": [],
+        "notes": "Stage 2 kept 9 of 9 Stage 1 anomalies (36 records, 8 spans in the window). No failing spans, so the fault couldn't be located and nothing was pruned."
+      },
+      "traces_and_error_logs_only": {
+        "kept_signals": 5,
+        "fault_service_in_context": false,
+        "context_services": [
+          "frontend",
+          "jaeger",
+          "kube-proxy",
+          "reservation"
+        ]
+      }
+    }
+  },
+  "all_scenarios": {
+    "no_filter": {
+      "kept_signals": 81,
+      "kept_evidence": 23,
+      "kept_noise": 58,
+      "nrr": 0.0,
+      "labelled_nrr": 0.0,
+      "false_prune_rate": 0.0
+    },
+    "stage1": {
+      "kept_signals": 31,
+      "kept_evidence": 18,
+      "kept_noise": 13,
+      "nrr": 0.617,
+      "labelled_nrr": 0.776,
+      "false_prune_rate": 0.217
+    },
+    "failing_path": {
+      "kept_signals": 26,
+      "kept_evidence": 18,
+      "kept_noise": 8,
+      "nrr": 0.679,
+      "labelled_nrr": 0.862,
+      "false_prune_rate": 0.217
+    }
+  }
+}
