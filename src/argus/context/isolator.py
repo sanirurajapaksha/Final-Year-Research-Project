@@ -6,9 +6,11 @@ When M1 can't tell where the fault is, it prunes less rather than risk throwing 
   the window, and from services outside the call graph, are kept, because one of them may be
   that unseen callee.
 
-A database sends no spans, and the service that calls it may not trace the call either, so its crash is
-nowhere in the graph. A service outside the graph is therefore kept when one of its pods crashed or can't
-start, in a namespace the traced services run in. Crashes elsewhere, e.g. in kube-system, are still pruned.
+The service that calls a crashed one may not trace that call, so the graph can't always show who depends on
+it. A database sends no spans at all; another service may have answered earlier in the window, and is then
+in the graph but off the failing path. So a service is kept, in the graph or not, when one of its pods
+crashed or can't start, in a namespace the traced services run in. Crashes elsewhere, e.g. in kube-system,
+are still pruned.
 """
 
 from collections.abc import Set
@@ -29,26 +31,20 @@ class PrunedSignal:
     reason: str
 
 
-def crashed_without_traces(
-    entities: list[K8sEntity], graph: ServiceGraph, crash_statuses: Set[str]
-) -> set[str]:
-    """Services outside the graph with a crashed pod, in a namespace that the graph's services run in."""
+def crashed_in_app(entities: list[K8sEntity], graph: ServiceGraph, crash_statuses: Set[str]) -> set[str]:
+    """Services with a crashed pod, in a namespace that the graph's services run in."""
     app = {entity.namespace for entity in entities if entity.service in graph.services}
     return {
-        entity.service
-        for entity in entities
-        if entity.namespace in app
-        and entity.service not in graph.services
-        and entity.status in crash_statuses
+        entity.service for entity in entities if entity.namespace in app and entity.status in crash_statuses
     }
 
 
 def prune(
-    signals: list[AnomalySignal], graph: ServiceGraph, crashed_untraced: Set[str] = frozenset()
+    signals: list[AnomalySignal], graph: ServiceGraph, crashed: Set[str] = frozenset()
 ) -> tuple[list[AnomalySignal], list[PrunedSignal]]:
     """Split Stage 1 anomalies into (kept, pruned), keeping their original order.
 
-    `crashed_untraced`: services outside the graph to keep, from `crashed_without_traces`."""
+    `crashed`: services to keep wherever they are in the graph, from `crashed_in_app`."""
     if not graph.failing:
         return list(signals), []
 
@@ -57,11 +53,11 @@ def prune(
     kept: list[AnomalySignal] = []
     pruned: list[PrunedSignal] = []
     for signal in signals:
-        if signal.service in path or signal.service in maybe_unseen:
+        if signal.service in path or signal.service in maybe_unseen or signal.service in crashed:
             kept.append(signal)
         elif signal.service in graph.services:
             pruned.append(PrunedSignal(signal, OFF_PATH))
-        elif graph.unseen_callees or signal.service in crashed_untraced:
+        elif graph.unseen_callees:
             kept.append(signal)
         else:
             pruned.append(PrunedSignal(signal, OFF_GRAPH))

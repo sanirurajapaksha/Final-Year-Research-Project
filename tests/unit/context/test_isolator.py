@@ -1,8 +1,10 @@
 from collections import Counter
 
+import pytest
+
 from argus.context.filters import extract_anomalies
 from argus.context.ingest import parse_records
-from argus.context.isolator import OFF_GRAPH, OFF_PATH, crashed_without_traces, prune
+from argus.context.isolator import OFF_GRAPH, OFF_PATH, crashed_in_app, prune
 from argus.context.sdg import ServiceGraph, build_graph
 from argus.contracts import AnomalySignal, K8sEntity
 
@@ -81,20 +83,21 @@ def pod(service, status="Running", namespace="shop"):
     return K8sEntity(service=service, name=f"{service}-0", namespace=namespace, resource="Pod", status=status)
 
 
-def test_only_a_crash_beside_the_traced_services_counts_as_crashed_without_traces():
+def test_only_a_crash_beside_the_traced_services_counts_as_the_apps():
     entities = [
         pod("frontend"),
-        pod("cart", "CrashLoopBackOff"),  # in the graph, so the failing path decides
+        pod("product-catalog", "CrashLoopBackOff"),  # in the graph, but not on the failing path
         pod("redis", "CrashLoopBackOff"),
         pod("memcached"),
         pod("metrics-server", "CrashLoopBackOff", namespace="kube-system"),
     ]
-    assert crashed_without_traces(entities, graph(), {"CrashLoopBackOff"}) == {"redis"}
-    assert crashed_without_traces(entities, ServiceGraph(), {"CrashLoopBackOff"}) == set()
+    assert crashed_in_app(entities, graph(), {"CrashLoopBackOff"}) == {"product-catalog", "redis"}
+    assert crashed_in_app(entities, ServiceGraph(), {"CrashLoopBackOff"}) == set()
 
 
-def test_a_crashed_service_without_traces_is_kept_with_all_its_signals():
-    signals = [signal("redis"), signal("redis", "CrashLoopBackOff"), signal("metrics-server")]
-    kept, pruned = prune(signals, graph(), {"redis"})
+@pytest.mark.parametrize("crashed", ["redis", "product-catalog"])  # outside the graph, and off the path
+def test_a_crashed_service_is_kept_with_all_its_signals(crashed):
+    signals = [signal(crashed), signal(crashed, "CrashLoopBackOff"), signal("metrics-server")]
+    kept, pruned = prune(signals, graph(), {crashed})
     assert kept == signals[:2]
     assert [(item.signal.service, item.reason) for item in pruned] == [("metrics-server", OFF_GRAPH)]

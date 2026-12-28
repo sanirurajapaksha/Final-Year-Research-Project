@@ -14,7 +14,7 @@ from typing import Literal
 
 from argus.context.filters import Thresholds, extract_anomalies
 from argus.context.ingest import IngestError, ParsedTelemetry, decode_tsv, parse_records
-from argus.context.isolator import PrunedSignal, crashed_without_traces, prune
+from argus.context.isolator import PrunedSignal, crashed_in_app, prune
 from argus.context.sdg import DEFAULT_LOOKBACK, ServiceGraph, build_graph, is_error, spans_in_window
 from argus.contracts import AnomalySignal, CompressedTelemetry, K8sEntity, SemanticContext, ServiceNode, Span
 
@@ -85,7 +85,7 @@ def build_report(
         spans = []
         window_error = str(error)
     graph = build_graph(spans)
-    kept, pruned = prune(signals, graph, crashed_without_traces(parsed.k8s, graph, thresholds.crash_statuses))
+    kept, pruned = prune(signals, graph, crashed_in_app(parsed.k8s, graph, thresholds.crash_statuses))
     path = graph.failing_path()
     services = sorted(path | {signal.service for signal in kept})
     context = SemanticContext(

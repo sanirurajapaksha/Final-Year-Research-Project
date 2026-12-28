@@ -28,7 +28,8 @@ class Thresholds:
     # A pod that restarted more than this many times is an anomaly.
     max_restarts: int = 3
     # Pod states that mean a container crashed or can't start. Pending is a pod no node has taken:
-    # once it has a node, its state is ContainerCreating or later.
+    # once it has a node, its state is ContainerCreating or later. Every pod passes through that state, so
+    # it counts only when the collector says the pod is stuck in it.
     crash_statuses: frozenset[str] = frozenset(
         {
             "CrashLoopBackOff",
@@ -41,6 +42,8 @@ class Thresholds:
             "CreateContainerError",
             "RunContainerError",
             "Pending",
+            "Stuck in ContainerCreating",
+            "Stuck in PodInitializing",
         }
     )
 
