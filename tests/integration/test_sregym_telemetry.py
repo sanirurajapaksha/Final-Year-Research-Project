@@ -562,6 +562,17 @@ def test_the_run_log_never_holds_the_objects(tools, kubectl, log):
         ("\x1b[31mERROR\x1b[0m boom", "ERROR"),
         ('level=info msg="done" err=<nil>', None),
         ("GET /hotels 200", None),
+        # Seen on a live cluster (shortened), then lines that look alike but are errors:
+        (
+            '{"s":"I", "c":"NETWORK", "msg":"Implicit TCP FastOpen unavailable. If it is required, set x."}',
+            None,
+        ),
+        ("github.com/rs/zerolog.(*Logger).Panic.func1({0x96e6c3, 0x0})", None),
+        ("github.com/rs/zerolog.(*Event).msg(0xc0000e2000, {0xc0000e40a0, 0x3e})", None),
+        ("panic: no reachable servers", "FATAL"),
+        ("panic(0x0)", None),
+        ("rpc.Dial(tcp) error: connection refused", "ERROR"),
+        ("search.Nearby() failed: timed out", "ERROR"),
     ],
 )
 def test_which_lines_are_errors(tools, log, line, severity):

@@ -89,6 +89,15 @@ ERROR_FILTER = (
     r"|(level|lvl|severity)\W{1,4}[56]\d\b|\b[ef]\d{4} |^[ef], \[)"
 )
 
+# Lines that only look like errors, seen on a healthy cluster: MongoDB's notice at every start, and the
+# function calls in a Go crash dump ("zerolog.(*Logger).Panic.func1({0x96e6c3, 0x0})"). The dump's own
+# "panic: ..." line, which gives the reason, is kept.
+NOT_AN_ERROR = re.compile(
+    r"Implicit TCP FastOpen unavailable"
+    r"|^(?:panic|[\w./-]+\.[\w.()*\[\]-]*)\((?:\.\.\.|[{}\[\], ?]|0x[0-9a-f]+)*\)$"
+)
+NOTICE_CHARS = 500  # both are short; the pattern would be slow on a huge line
+
 LOG_LINE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] \[([^\]]*)\] (.*)$")
 COLOR = re.compile(r"\x1b\[[0-9;]*m")  # terminal colors, which would hide a level word from the reader
 
@@ -449,7 +458,10 @@ def _log_record(
     doesn't call it an error, or it can't be read."""
     if not service or NOT_THE_APP.match(service):
         return None
-    line = IPV4.sub(lambda address: ip_names.get(address[0], address[0]), COLOR.sub("", line).strip())
+    line = COLOR.sub("", line).strip()
+    if len(line) <= NOTICE_CHARS and NOT_AN_ERROR.search(line):
+        return None
+    line = IPV4.sub(lambda address: ip_names.get(address[0], address[0]), line)
     try:
         error = error_line(line, now)
         if error is None:
