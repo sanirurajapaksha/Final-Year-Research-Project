@@ -26,7 +26,7 @@ def test_the_stronger_model_needs_the_switch_on(monkeypatch, tmp_path, m4, stron
     monkeypatch.setenv("ARGUS_M2_USE_LLM", "1")
     monkeypatch.setenv("ARGUS_M4", m4)
     monkeypatch.setenv("ARGUS_M4_RUN_CAP", "0.5")
-    monkeypatch.setenv("ARGUS_M4_STRONG_MODEL", "some/strong")
+    monkeypatch.setenv("ARGUS_M4_STRONG_MODEL", "openrouter/some/strong")  # LiteLLM form, like --model
     monkeypatch.setenv("ARGUS_LLM_API_KEY", "not-a-real-key")
 
     client = model_for_m2(read_switches(), "some/model", RunLog(tmp_path / "log.jsonl"))

@@ -74,7 +74,7 @@ def model_for_m2(switches: Switches, model: str, log: RunLog):
         return standins.rules_only()
     session_id = os.environ.get("SREGYM_ARTIFACT_ID") or uuid.uuid4().hex
     cap = read_run_cap() if switches.m4 else None
-    strong = read_strong_model() if switches.m4 else ""
+    strong = openrouter_model(read_strong_model()) if switches.m4 else ""
     log.write("m4_client", session_id=session_id, run_cap=cap, strong_model=strong)
     return RoutingLLM(model, session_id, cap, strong)
 
