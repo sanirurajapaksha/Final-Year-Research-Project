@@ -1,0 +1,43 @@
+{
+  "scenario": "scenario_04",
+  "provenance": "synthetic (hand-written, modelled on a memory limit that is too low for redis-cart in Online Boutique; not recorded from a cluster)",
+  "fault": {
+    "service": "redis-cart",
+    "description": "redis-cart runs out of memory and crash-loops. Redis sends no spans, so the traces show cart's failed calls but never name redis-cart."
+  },
+  "labelling_rule": "A signal is evidence if the fault caused it, whether or not Stage 1 can flag it. Labels were written before M1 was run on this scenario.",
+  "stage1_expected": {
+    "description": "Signals above Stage 1's default thresholds, as (service, name) pairs. Spans are not Stage 1 input.",
+    "relevant": [
+      ["frontend", "http_5xx_rate"],
+      ["checkout", "http_5xx_rate"],
+      ["cart", "http_5xx_rate"],
+      ["redis-cart", "memory_utilization"],
+      ["cart", "log_error"],
+      ["cart", "log_error"],
+      ["checkout", "log_error"],
+      ["frontend", "log_error"],
+      ["redis-cart", "CrashLoopBackOff"]
+    ],
+    "noise": [
+      ["recommendation", "cpu_utilization"],
+      ["ad", "log_error"],
+      ["metrics-server", "log_error"],
+      ["metrics-server", "restart_count"],
+      ["node-exporter", "CrashLoopBackOff"]
+    ]
+  },
+  "evidence_below_stage1": {
+    "description": "Evidence that Stage 1's thresholds don't cover, so M1 can't keep it.",
+    "signals": [
+      ["cart", "log_warn"],
+      ["redis-cart", "log_info"],
+      ["redis-cart", "Unavailable"]
+    ]
+  },
+  "noise_notes": {
+    "recommendation CPU spike and ad error": "Unrelated. Both services are in the call graph and answered their calls.",
+    "metrics-server and node-exporter": "Ambient noise from services that send no spans, like the faulty service itself.",
+    "coredns WARN logs": "Ambient noise below the severity threshold."
+  }
+}

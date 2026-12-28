@@ -1,0 +1,37 @@
+{
+  "scenario": "scenario_05",
+  "provenance": "synthetic (hand-written, modelled on revoked MongoDB permissions in DeathStarBench Hotel Reservation; not recorded from a cluster)",
+  "fault": {
+    "service": "reservation",
+    "description": "The reservation service lost its permission to read reservation-db, so every booking fails. Trace sampling kept only two requests, and both succeeded without calling reservation."
+  },
+  "labelling_rule": "A signal is evidence if the fault caused it, whether or not Stage 1 can flag it. Labels were written before M1 was run on this scenario.",
+  "stage1_expected": {
+    "description": "Signals above Stage 1's default thresholds, as (service, name) pairs. Spans are not Stage 1 input.",
+    "relevant": [
+      ["frontend", "http_5xx_rate"],
+      ["reservation", "log_error"],
+      ["reservation", "log_error"],
+      ["frontend", "log_error"]
+    ],
+    "noise": [
+      ["profile", "cpu_utilization"],
+      ["memcached-profile", "memory_utilization"],
+      ["memcached-profile", "restart_count"],
+      ["kube-proxy", "log_error"],
+      ["jaeger", "log_error"]
+    ]
+  },
+  "evidence_below_stage1": {
+    "description": "Evidence that Stage 1's thresholds don't cover, so M1 can't keep it.",
+    "signals": [
+      ["reservation", "grpc_error_rate"],
+      ["mongodb-reservation", "log_info"]
+    ]
+  },
+  "noise_notes": {
+    "profile CPU spike and memcached-profile": "Unrelated: profile answered its call in the sampled trace.",
+    "kube-proxy and jaeger errors": "Ambient noise. Jaeger's dropped spans affect tracing, not bookings.",
+    "coredns WARN logs": "Ambient noise below the severity threshold."
+  }
+}
