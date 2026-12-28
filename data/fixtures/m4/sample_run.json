@@ -1,0 +1,23 @@
+{
+  "note": "Hand-written sample records to run M4 alone. Not from a real cluster; not a result.",
+  "telemetry": {
+    "source": "m4 sample (hand-written)",
+    "collected_at": "2026-12-29T10:00:00Z",
+    "alert_time": "2026-12-29T09:59:00Z",
+    "records": [
+      {"kind": "metric", "service": "frontend", "name": "http_5xx_rate", "timestamp": "2026-12-29T09:58:00Z", "value": 0.42},
+      {"kind": "log", "service": "geo", "severity": "ERROR", "message": "connection refused: mongodb-geo:27017", "timestamp": "2026-12-29T09:58:10Z"},
+      {"kind": "span", "service": "frontend", "trace_id": "t1", "span_id": "s1", "operation": "Nearby", "span_kind": "CLIENT", "start_time": "2026-12-29T09:58:11Z", "duration_ms": 12.5, "otel_status_code": "ERROR"},
+      {"kind": "k8s", "service": "mongodb-geo", "name": "mongodb-geo-0", "namespace": "hotel-reservation", "resource": "Pod", "status": "CrashLoopBackOff", "restart_count": 4}
+    ]
+  },
+  "actions": [
+    {"command": "kubectl get pods -n hotel-reservation", "is_write": false},
+    {"command": "kubectl scale deployment geo --replicas=0 -n hotel-reservation", "is_write": true},
+    {"command": "kubectl rollout restart deployment mongodb-geo -n hotel-reservation", "is_write": true}
+  ],
+  "verdicts": [
+    {"command": "kubectl scale deployment geo --replicas=0 -n hotel-reservation", "decision": "BLOCK", "reason": "sample: breaks a minimum-replicas rule", "violated_invariants": ["sample_min_replicas"], "counterexample": {"replicas_after": 0, "minimum": 1}},
+    {"command": "kubectl rollout restart deployment mongodb-geo -n hotel-reservation", "decision": "APPROVE", "reason": "sample: no rule can break"}
+  ]
+}
