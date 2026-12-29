@@ -90,6 +90,32 @@ def level(line: str) -> str | None:
         ('10.0.0.1 - - [14/Dec/2026:09:59:00 +0000] "GET / HTTP/1.1" 200 612', None),
         ("fail: Microsoft.AspNetCore.Server.Kestrel[13]", "error"),
         ("E, [2026-12-14T09:59:00.000000 #1] ERROR -- : SMTP send failed", "error"),
+        # info and below must name a specific failure: a generic word there is the app describing itself
+        (
+            '{"t":{"$date":"2026-12-14T09:59:00Z"},"s":"I","c":"NETWORK","msg":"Implicit TCP FastOpen'
+            ' unavailable. If TCP FastOpen is required, set tcpFastOpenServer"}',
+            None,
+        ),
+        ("2026-12-14T09:59:00.000+0000 I  NETWORK  [main] Implicit TCP FastOpen unavailable.", None),
+        ("2026-12-14T09:59:00.000+0000 D1 COMMAND  [conn1] could not find index, using a scan", None),
+        ("2026-12-14T09:59:00Z INF cmd/geo/main.go:30 > Cache unavailable, using defaults", None),
+        ('{"level":30,"msg":"could not find optional config, using defaults"}', None),
+        # ... a specific failure at info level still counts, and so does a generic one at warning level
+        ("2026-12-14T09:59:00.000+0000 I  ACCESS   [conn3] SASL authentication failed for admin", "error"),
+        ("2026-12-14T09:59:00.000+0000 E  STORAGE  [initandlisten] WiredTiger write stalled", "error"),
+        ("2026-12-14T09:59:00Z WRN geo service unavailable, retrying", "error"),
+        ('{"level":40,"msg":"could not reach the cache"}', "error"),
+        ("could not reach mongodb-geo:27017", "error"),  # no level: as before
+        # a stack frame is never an error, even when a function in it is called Panic or fatal
+        ("github.com/rs/zerolog.(*Logger).Panic.func1({0xc0001a2000, 0x1f})", None),
+        ("\tgithub.com/rs/zerolog.(*Logger).Panic.func1(...)", None),
+        ("main.main()", None),
+        ("\t/go/src/hotel/cmd/geo/main.go:42 +0x1d", None),
+        ("\tat com.example.Store.fatal(Store.java:10)", None),
+        ('  File "/app/panic_handler.py", line 3, in fatal_exit', None),
+        # ... but a message that only mentions a call is not a frame
+        ("store.Save(order) cannot write (disk full)", "error"),
+        ("db.Query(ctx) failed: not authorized on geo-db", "error"),
         # words that look like a level or a failure but aren't
         ("water level: 5 and rising", None),
         ("non-fatal: cache miss", None),
@@ -98,6 +124,26 @@ def level(line: str) -> str | None:
 )
 def test_an_error_line_is_known_by_its_level_or_by_the_failure_it_names(line, expected):
     assert level(line) == expected
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"msg": ' + "[" * 100_000 + "]" * 100_000 + "}",  # json.loads: RecursionError, not ValueError
+        '{"error": ' + "[" * 100_000,  # the same, unclosed, with "error" where a level word could be read
+        '{"level": "\u00b2", "error": "x"}',  # a digit to str.isdigit, but not to int
+        '{"level": "' + "9" * 5000 + '", "msg": "ok"}',  # more digits than int reads
+    ],
+    ids=["deep", "deep-unclosed", "superscript-level", "huge-level"],
+)
+def test_a_line_that_cannot_be_read_costs_only_itself(line):
+    errors = error_lines(f"{at(10)}{line}\n{at(5)}ERR geo: connection refused", NOW)
+    assert [e.text for e in errors if "geo" in e.text] == ["ERR geo: connection refused"]
+    assert len(errors) <= 2  # the odd line gives at most its own error, never a crash
+
+
+def test_a_json_line_nested_too_deep_to_read_is_no_error():
+    assert error_line(at(10) + '{"error": ' + "[" * 100_000, NOW) is None
 
 
 def test_the_line_kept_is_the_message_without_the_apps_own_time():
