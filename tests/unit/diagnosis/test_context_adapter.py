@@ -1,6 +1,8 @@
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from argus.context.service import build_context
 from argus.contracts import AnomalySignal, CompressedTelemetry, SemanticContext, ServiceNode, TelemetryBatch
 from argus.diagnosis.loop.context_adapter import NAMED_SERVICE, adapt, failing_path, with_crashing_services
@@ -317,6 +319,157 @@ def test_a_crashing_service_already_failing_still_gets_the_edge_from_the_caller_
     diag = adapt(context, "hotel")
     assert diag.failing_path == ["geo", "mongodb-geo"]
     assert (diag.candidates[0].service, diag.candidates[0].role) == ("mongodb-geo", "origin")
+
+
+HOTEL = ["frontend", "search", "geo", "rate", "mongodb-geo", "mongodb-rate"]
+FAILED_CALL_LINE = "rpc error: code = Unavailable desc = connection error"
+
+
+def hotel(signals, statuses, dependencies=(("frontend", "search"),)):
+    """M1's context in Minidu's two live faults (#66): the traces stop at search, because the crashed
+    service sends no spans, and search's gRPC error names nothing."""
+    return SemanticContext(
+        services=HOTEL,
+        dependencies=list(dependencies),
+        failing_services=["frontend", "search"],
+        entry_point="frontend",
+        nodes=[ServiceNode(name=s, k8s_status=statuses.get(s, "Running")) for s in HOTEL],
+        kept_signals=[
+            AnomalySignal(service="frontend", source="metric", name="http_5xx_rate", value=0.4, timestamp=T),
+            AnomalySignal(
+                service="search", source="log", name="log_error", timestamp=T, evidence=FAILED_CALL_LINE
+            ),
+            *signals,
+        ],
+    )
+
+
+GEO_CRASH = [
+    AnomalySignal(
+        service="geo", source="log", name="log_fatal", timestamp=T, evidence="panic: not authorized"
+    ),
+    AnomalySignal(service="geo", source="k8s", name="CrashLoopBackOff", timestamp=T),
+]
+
+
+def test_a_crash_no_trace_shows_outranks_the_caller_that_only_reports_failed_calls():
+    # Before: geo and search tied at 1.5 and search came first on the path, so all k guesses were search's.
+    context = hotel(GEO_CRASH, {"geo": "CrashLoopBackOff"})
+    almanac, hop = adapt(context, "hotel"), adapt(context, "hotel", scheme="hop")
+
+    assert roles(almanac)["geo"] == ("origin", 0) and roles(almanac)["search"] == ("upstream", 1)
+    assert weights(almanac) == {"geo": 1.5, "frontend": 1.0, "search": 1.0, **dict.fromkeys(HOTEL[3:], 0.5)}
+    assert (weights(hop)["geo"], weights(hop)["search"], weights(hop)["frontend"]) == (1.5, 1.0, 0.7)
+    assert almanac.failing_path == ["frontend", "search", "geo"]
+    assert {h.component for h in RuleGenerator().draft(almanac, k=3)} == {"geo"}  # round 1 tests geo
+
+
+@pytest.mark.parametrize(
+    "status", ["ImagePullBackOff", "ErrImagePull", "InvalidImageName", "CreateContainerConfigError"]
+)
+@pytest.mark.parametrize("seen_as", ["node status", "signal"])
+def test_a_container_that_cannot_start_is_a_failure_even_with_no_trace(status, seen_as):
+    if seen_as == "node status":
+        context = hotel([], {"mongodb-rate": status})
+    else:
+        context = hotel([AnomalySignal(service="mongodb-rate", source="k8s", name=status, timestamp=T)], {})
+    diag = adapt(context, "hotel")
+    assert "mongodb-rate" in diag.failing
+    assert (diag.candidates[0].service, diag.candidates[0].role) == ("mongodb-rate", "origin")
+    assert weights(diag)["search"] == 1.0
+
+
+@pytest.mark.parametrize("seen_as", ["node status", "signal"])
+def test_a_pending_pod_alone_is_not_a_failure(seen_as):
+    # Every pod waits in Pending for a moment when it starts, so the state alone proves nothing.
+    if seen_as == "node status":
+        context = hotel([], {"mongodb-rate": "Pending"})
+    else:
+        context = hotel(
+            [AnomalySignal(service="mongodb-rate", source="k8s", name="Pending", timestamp=T)], {}
+        )
+    diag = adapt(context, "hotel")
+    assert "mongodb-rate" not in diag.failing
+    assert diag.candidates[0].service == "search"
+
+
+def test_an_error_rate_alone_makes_the_traced_service_a_caller():
+    context = hotel(GEO_CRASH, {"geo": "CrashLoopBackOff"})
+    rate = AnomalySignal(service="search", source="metric", name="http_5xx_rate", value=0.6, timestamp=T)
+    others = [s for s in context.kept_signals if s.service != "search"]
+    diag = adapt(context.model_copy(update={"kept_signals": [*others, rate]}), "hotel")
+    assert roles(diag)["search"] == ("upstream", 1)
+
+
+def test_a_caller_of_a_real_origin_is_one_hop_up_even_when_it_also_calls_a_crash_caller():
+    # frontend calls profile (its own fault, an origin) and search (only failed calls to geo's crash):
+    # it is one hop above profile, not two above geo.
+    own = AnomalySignal(
+        service="profile", source="log", name="log_error", timestamp=T, evidence="DB_URL not set"
+    )
+    context = hotel(
+        [*GEO_CRASH, own], {"geo": "CrashLoopBackOff"}, [("frontend", "search"), ("frontend", "profile")]
+    )
+    context = context.model_copy(update={"failing_services": ["frontend", "search", "profile"]})
+    diag = adapt(context, "hotel", scheme="hop")
+    assert roles(diag)["frontend"] == ("upstream", 1) and weights(diag)["frontend"] == 1.0
+    assert (roles(diag)["profile"], roles(diag)["search"]) == (("origin", 0), ("upstream", 1))
+
+
+@pytest.mark.parametrize(
+    "own",
+    [
+        AnomalySignal(
+            service="search", source="log", name="log_error", timestamp=T, evidence="GEO_ADDR not set"
+        ),
+        AnomalySignal(service="search", source="metric", name="cpu_utilization", value=0.97, timestamp=T),
+        AnomalySignal(service="search", source="k8s", name="restart_count", value=5, timestamp=T),
+    ],
+    ids=["own-error", "cpu", "restarts"],
+)
+def test_a_traced_service_with_a_problem_of_its_own_keeps_the_tie(own):
+    # Two independent faults: both stay at the top, so both are tested first.
+    diag = adapt(hotel([*GEO_CRASH, own], {"geo": "CrashLoopBackOff"}), "hotel")
+    assert (weights(diag)["geo"], weights(diag)["search"]) == (1.5, 1.5)
+    assert roles(diag)["search"] == ("origin", 0)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "server selection error: no reachable servers",
+        "context deadline exceeded",
+        "dial tcp: i/o timeout",
+        "upstream connect error or disconnect/reset before headers",
+        "rpc error: code = DeadlineExceeded desc = context deadline exceeded",
+        "HTTP 503 from geo",
+    ],
+)
+def test_lines_about_a_call_that_failed_make_the_traced_service_a_caller(line):
+    signal = AnomalySignal(service="search", source="log", name="log_error", timestamp=T, evidence=line)
+    diag = adapt(hotel([*GEO_CRASH, signal], {"geo": "CrashLoopBackOff"}), "hotel")
+    assert roles(diag)["search"] == ("upstream", 1)
+
+
+def test_a_crashed_service_m1s_graph_already_shows_being_called_changes_nothing():
+    # frontend calls geo in M1's graph, so geo is no untraced crash and search keeps its tie.
+    context = hotel(GEO_CRASH, {"geo": "CrashLoopBackOff"}, [("frontend", "search"), ("frontend", "geo")])
+    diag = adapt(context, "hotel")
+    assert (roles(diag)["geo"], roles(diag)["search"]) == (("origin", 0), ("origin", 0))
+
+
+def test_grpc_words_after_desc_are_not_services():
+    lines = [FAILED_CALL_LINE, "rpc error: code = Unavailable desc = transport is closing"]
+    lines += ["rpc error: code = Unavailable desc = all SubConns are in TransientFailure"]
+    for line in lines:
+        signal = AnomalySignal(service="search", source="log", name="log_error", timestamp=T, evidence=line)
+        context = SemanticContext(
+            dependencies=[("frontend", "search")],
+            failing_services=["frontend", "search"],
+            entry_point="frontend",
+            kept_signals=[signal],
+        )
+        assert weights(adapt(context, "ns", scheme="hop")) == {"search": 1.5, "frontend": 1.0}, line
 
 
 def test_no_crash_leaves_the_context_as_it_was():

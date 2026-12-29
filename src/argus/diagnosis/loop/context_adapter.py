@@ -14,9 +14,17 @@ Two modes, picked by what M1 sent:
 An empty context gives no candidates; `notes` says why, so the report can explain it.
 
 Before either mode, a crashing service joins the failing set: a pod in CrashLoopBackOff (or that
-OOMKilled) or a FATAL log is a failure even when no trace shows it. A database sends no spans, so
-M1's graph misses it; when a failing service's own error names it ("Addr: mongodb-geo:27017"),
-that caller -> crashing service edge is added, which makes the crashing service the origin.
+OOMKilled), a container that can't start (ImagePullBackOff, CreateContainerConfigError, ...) or a
+FATAL log is a failure even when no trace shows it. A database sends no spans, so M1's graph misses
+it; when a failing service's own error names it ("Addr: mongodb-geo:27017"), that caller -> crashing
+service edge is added, which makes the crashing service the origin.
+
+When no error names it (gRPC only says "code = Unavailable desc = connection error"), the crashed
+service and the traced service at the bottom of the failing path tie as deepest. A traced service
+whose signals only report failed calls (an error rate, "connection refused", "deadline exceeded") is
+then taken as the crashed service's caller: it gets the weight one hop up, and the crashed service
+stays the origin. A traced service with an error of its own ("CART_ADDR not set", high CPU) keeps the
+tie, so two independent faults are still both tested first.
 """
 
 import re
@@ -40,11 +48,33 @@ NAMED_SERVICE = re.compile(
     r"(?:(?:connect(?:ing)?\s+to|lookup|dial\s+tcp:?|desc\s*=)\s+|(?<![\w-])(?i:addr)\s*[:=]\s*)"
     r"([a-z][a-z0-9-]*[a-z0-9])"
 )
-NOT_A_SERVICE = {"the", "a", "an", "it", "server", "host", "service", "upstream", "localhost", "tcp"}
+NOT_A_SERVICE = {
+    *("the", "a", "an", "it", "server", "host", "service", "upstream", "localhost", "tcp"),
+    # what gRPC writes after "desc =": "connection error", "transport is closing", "context deadline ..."
+    *("connection", "transport", "context", "all", "latest", "error", "name", "unexpected", "no", "failed"),
+}
 
-# A service is crashing when its pod status or a kept signal says so, traces or not.
-CRASH_STATUS = {"crashloopbackoff", "oomkilled", "error"}
-FATAL_SIGNALS = {"log_fatal", "crashloopbackoff", "oomkilled"}
+# A service is crashing when its pod status or a kept signal says so, traces or not. A container that
+# can't start fails the same way; M1 sends those states as a node status and as a signal (#66).
+# Pending is left out: a pod waits briefly in it every time it starts.
+CANT_START = {
+    "imagepullbackoff",
+    "errimagepull",
+    "invalidimagename",
+    "createcontainerconfigerror",
+    "createcontainererror",
+}
+CRASH_STATUS = {"crashloopbackoff", "oomkilled", "error", *CANT_START}
+FATAL_SIGNALS = {"log_fatal", "crashloopbackoff", "oomkilled", *CANT_START}
+
+# A signal that only reports a call that failed below the service: what a caller of a crashed service logs.
+FAILED_CALL = re.compile(
+    r"code\s*=\s*(?:unavailable|deadlineexceeded)|unavailable|connection (?:refused|reset|error|closed)"
+    r"|deadline exceeded|timed out|timeout|no reachable servers|server selection|transport is closing"
+    r"|failed to connect|dial tcp|bad gateway|no healthy upstream|upstream connect|\b50[234]\b",
+    re.IGNORECASE,
+)
+FAILED_CALL_METRIC = re.compile(r"5xx|error_rate|latency", re.IGNORECASE)  # not cpu or memory: its own
 
 Scheme = Literal["almanac", "hop"]
 
@@ -172,8 +202,9 @@ def _graph_candidates(context: SemanticContext, path: list[str], scheme: Scheme)
     deepest = {s for s in failing_in_order if not _descendants(s, callees) & failing}
     # A failing cycle has no leaf, so fall back to the last failing service on the path.
     deepest = deepest or {failing_in_order[-1]}
+    deepest, callers = _callers_of_untraced_crashes(context, deepest)
 
-    hops = _hops_up(deepest, callees)
+    hops = _hops_up({**dict.fromkeys(callers, 1), **dict.fromkeys(deepest, 0)}, callees)
     roles: dict[str, tuple[Role, int | None]] = {
         s: ("origin", 0) if s in deepest else ("upstream", hops.get(s)) for s in path
     }
@@ -203,14 +234,41 @@ def _hop_weight(role: Role, hops: int | None) -> float:
     return QUIET if role == "quiet-dependency" else OTHER
 
 
-def _hops_up(origins: set[str], callees: dict[str, set[str]]) -> dict[str, int]:
-    """Hops from each path service down to the nearest origin, walking the path's calls backwards."""
+def _callers_of_untraced_crashes(context: SemanticContext, deepest: set[str]) -> tuple[set[str], set[str]]:
+    """(origins, callers): the deepest services split when a crashed service no trace shows ties with
+    traced ones. A tied service that is not crashing and only reports failed calls is taken as the
+    crashed service's caller (see the module docstring); every other tied service stays an origin."""
+    crashed = set(_crashing(context))
+    called = {callee for caller, callee in context.dependencies if caller != callee}
+    if not any(s in crashed and s not in called for s in deepest):
+        return deepest, set()
+    callers = {s for s in deepest - crashed if _reports_only_failed_calls(s, context)}
+    return deepest - callers, callers
+
+
+def _reports_only_failed_calls(service: str, context: SemanticContext) -> bool:
+    """Every kept signal of `service` reports a call that failed below it: an error-rate or latency
+    metric, or an error line about a failed call. A service with no signal of its own counts too."""
+    for signal in context.kept_signals:
+        if signal.service != service:
+            continue
+        if signal.source == "metric" and FAILED_CALL_METRIC.search(signal.name):
+            continue
+        if signal.source in ("log", "span") and FAILED_CALL.search(signal.evidence):
+            continue
+        return False
+    return True
+
+
+def _hops_up(starts: dict[str, int], callees: dict[str, set[str]]) -> dict[str, int]:
+    """Hops from each path service down to the nearest origin, walking the path's calls backwards.
+    `starts` gives each origin 0 and each caller of an untraced crash 1."""
     callers: dict[str, set[str]] = {}
     for caller, called in callees.items():
         for callee in called:
             callers.setdefault(callee, set()).add(caller)
-    hops = dict.fromkeys(origins, 0)
-    queue = deque(sorted(origins))
+    hops = dict(starts)
+    queue = deque(sorted(starts, key=lambda s: (starts[s], s)))  # nearest first, so the shortest wins
     while queue:  # breadth-first, so each service keeps its shortest distance
         service = queue.popleft()
         for caller in sorted(callers.get(service, set())):
