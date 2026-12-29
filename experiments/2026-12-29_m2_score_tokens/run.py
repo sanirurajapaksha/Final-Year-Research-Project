@@ -12,8 +12,8 @@ with a known right verdict, as in experiments/2026-10-21_m2_llm_live. No cluster
 Run from the repository root, in a shell where ARGUS_LLM_API_KEY is set:
     python experiments/2026-12-29_m2_score_tokens/run.py --dry-run   # shows the requests, sends nothing
     python experiments/2026-12-29_m2_score_tokens/run.py
-About 45 calls in all, well under $1. Writes results/ next to this file, and refuses to overwrite an
-earlier run: copy this folder to a new date instead.
+About 45 calls in all, well under $1. Writes results/ next to this file (a later run: --results NAME),
+and never overwrites an earlier run.
 
 The request body is the one argus.llm.client.complete_json sends, except for the settings below and
 the host pin (`provider`), which the shared client can't set. The key is read from the environment
@@ -177,6 +177,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repeats", type=int, default=3, help="runs of each read under each setting")
     parser.add_argument("--dry-run", action="store_true", help="show the requests, send nothing")
+    parser.add_argument("--results", default="results", help="folder next to this file for this run")
     args = parser.parse_args()
 
     reads = scenario_reads()
@@ -199,9 +200,9 @@ def main() -> None:
     key = os.environ.get("ARGUS_LLM_API_KEY", "")
     if not key:
         sys.exit("ARGUS_LLM_API_KEY is not set in this shell.")
-    results = HERE / "results"
+    results = HERE / args.results
     if results.exists() and any(results.iterdir()):
-        sys.exit(f"{results} already has a run; copy this folder to a new date instead.")
+        sys.exit(f"{results} already has a run; give a new --results folder.")
     results.mkdir(exist_ok=True)
 
     config = {
