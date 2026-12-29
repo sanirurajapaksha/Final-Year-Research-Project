@@ -41,6 +41,7 @@ from argus.diagnosis.loop.fixes import (
 from argus.diagnosis.loop.generator import SERVICE_NAME
 from argus.diagnosis.ports.base import LLMClient, LLMUnavailable, ReadExecutor, guarded_run
 from argus.diagnosis.ports.fakes import NoLLM, NullReadExecutor
+from argus.diagnosis.prompts import clean
 
 ENV_VAR = re.compile(r"[A-Z][A-Z0-9_]*")
 SAFE_VALUE = re.compile(r"[A-Za-z0-9._:/-]{1,200}")  # no quotes, spaces or shell characters
@@ -86,6 +87,19 @@ class FixOutcome:
     # Not proposed on its own; with tentative fixes on, service.py still sends it to M3 so the safety
     # layer and M4 run.
     for_human: ProposedAction | None = None
+
+
+COUNTEREXAMPLE_CHARS = 500  # one block's counterexample in the fix prompt, so it can't crowd out the rest
+
+
+def rejected_line(command: str, verdict: SafetyVerdict) -> str:
+    """A command M3 blocked, as the fix prompt's <rejected> lists it: M3's reason and, when M3 gives one,
+    its counterexample (the values that show how the rule breaks), cleaned and cut short (D-19)."""
+    line = f"{command}: blocked by M3 ({verdict.reason})"
+    if verdict.counterexample:
+        shown = clean(json.dumps(verdict.counterexample, sort_keys=True), COUNTEREXAMPLE_CHARS)
+        line += f"; counterexample: {shown}"
+    return line
 
 
 def blocked_note(verdict: SafetyVerdict) -> str:
@@ -190,7 +204,7 @@ class FixProposer:
         # usually the only place that says which Service an address must point at.
         signals = {"id": "S1", "command": "M1 anomaly signals", "output": "\n".join(ctx.symptoms)}
         shown = [*({"id": e.id, "command": e.command, "output": e.output} for e in seen), signals]
-        rejected = [f"{cmd}: blocked by M3 ({v.reason})" for cmd, v in blocked.items()]
+        rejected = [rejected_line(cmd, v) for cmd, v in blocked.items()]
         for _ in range(1 + self.max_revisions):
             try:
                 answer = self.llm.structured(

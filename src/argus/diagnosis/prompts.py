@@ -335,7 +335,7 @@ def render_draft(
 
 # ---------- fix: pick a fix template and fill in its values from the evidence ----------
 
-FIX_VERSION = "fix-v4"
+FIX_VERSION = "fix-v5"  # v5: an M3 block in <rejected> also shows M3's counterexample (D-19)
 
 
 def render_fix(
@@ -372,7 +372,9 @@ def render_fix(
             "- sweep-fix, when listed, is a fix M2 built from values it read from the cluster: choose it",
             "  when it repairs the diagnosed fault, and give only target and cited.",
             "- In cited, list the evidence ids (E1, L1, ...) that show each value you used.",
-            "- Do not propose anything listed in <rejected>; the reason it was rejected is given.",
+            "- Do not propose anything listed in <rejected>; the reason it was rejected is given. For a",
+            "  command M3 blocked, its counterexample shows the values that break M3's rule: a different",
+            "  fix must not break that rule the same way.",
             "",
             wrap("diagnosis", diagnosis, cap=1000),
             wrap("evidence", shown or "(no evidence)", cap=8000),
