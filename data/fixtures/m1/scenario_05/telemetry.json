@@ -1,0 +1,46 @@
+{
+  "source": "fixture m1/scenario_05 (hand-written, synthetic): reservation lost its database permissions, and trace sampling caught no failed request",
+  "collected_at": "2026-12-28T11:40:30Z",
+  "alert_time": "2026-12-28T11:40:00Z",
+  "records": [
+    {"kind": "metric", "service": "frontend", "name": "http_5xx_rate", "timestamp": "2026-12-28T11:39:30Z", "value": 0.21},
+    {"kind": "metric", "service": "reservation", "name": "grpc_error_rate", "timestamp": "2026-12-28T11:39:30Z", "value": 0.93},
+    {"kind": "metric", "service": "search", "name": "grpc_error_rate", "timestamp": "2026-12-28T11:39:30Z", "value": 0.0},
+    {"kind": "metric", "service": "frontend", "name": "cpu_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.36},
+    {"kind": "metric", "service": "reservation", "name": "cpu_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.18},
+    {"kind": "metric", "service": "search", "name": "cpu_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.4},
+    {"kind": "metric", "service": "geo", "name": "cpu_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.33},
+    {"kind": "metric", "service": "profile", "name": "cpu_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.95},
+    {"kind": "metric", "service": "rate", "name": "memory_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.47},
+    {"kind": "metric", "service": "memcached-profile", "name": "memory_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.94},
+    {"kind": "metric", "service": "mongodb-reservation", "name": "memory_utilization", "timestamp": "2026-12-28T11:39:30Z", "value": 0.42},
+
+    {"kind": "log", "service": "reservation", "severity": "ERROR", "message": "Tried to find hotelId [4] from date [2026-12-30], but got error: not authorized on reservation-db to execute command { find: \"reservation\" }", "timestamp": "2026-12-28T11:39:08Z"},
+    {"kind": "log", "service": "reservation", "severity": "ERROR", "message": "Tried to find hotelId [17] from date [2026-12-31], but got error: not authorized on reservation-db to execute command { find: \"reservation\" }", "timestamp": "2026-12-28T11:39:41Z"},
+    {"kind": "log", "service": "frontend", "severity": "ERROR", "message": "MakeReservation failed: rpc error: code = Unknown desc = not authorized on reservation-db", "timestamp": "2026-12-28T11:39:41Z"},
+    {"kind": "log", "service": "mongodb-reservation", "severity": "INFO", "message": "Checking authorization failed: not authorized on reservation-db to execute command { find: \"reservation\" }", "timestamp": "2026-12-28T11:39:41Z"},
+    {"kind": "log", "service": "search", "severity": "INFO", "message": "Nearby: 5 hotels", "timestamp": "2026-12-28T11:39:15Z"},
+    {"kind": "log", "service": "geo", "severity": "INFO", "message": "geo nearby points: 5", "timestamp": "2026-12-28T11:39:15Z"},
+    {"kind": "log", "service": "profile", "severity": "INFO", "message": "In GetProfiles after getting resp", "timestamp": "2026-12-28T11:39:16Z"},
+    {"kind": "log", "service": "coredns", "severity": "WARN", "message": "[WARNING] plugin/health: Local health request failed", "timestamp": "2026-12-28T11:39:00Z"},
+    {"kind": "log", "service": "coredns", "severity": "WARN", "message": "[WARNING] plugin/health: Local health request failed", "timestamp": "2026-12-28T11:39:30Z"},
+    {"kind": "log", "service": "kube-proxy", "severity": "ERROR", "message": "Failed to execute iptables-restore: resource temporarily unavailable", "timestamp": "2026-12-28T11:38:52Z"},
+    {"kind": "log", "service": "jaeger", "severity": "ERROR", "message": "dropping spans: the collector queue is full", "timestamp": "2026-12-28T11:39:27Z"},
+
+    {"kind": "span", "service": "frontend", "trace_id": "t-201", "span_id": "a1", "parent_span_id": null, "operation": "GET /hotels", "span_kind": "SERVER", "start_time": "2026-12-28T11:39:15.000Z", "duration_ms": 42.0, "otel_status_code": "OK", "http_status_code": 200},
+    {"kind": "span", "service": "frontend", "trace_id": "t-201", "span_id": "a2", "parent_span_id": "a1", "operation": "search.Search/Nearby", "span_kind": "CLIENT", "start_time": "2026-12-28T11:39:15.002Z", "duration_ms": 21.0, "otel_status_code": "OK", "grpc_status_code": 0},
+    {"kind": "span", "service": "search", "trace_id": "t-201", "span_id": "a3", "parent_span_id": "a2", "operation": "search.Search/Nearby", "span_kind": "SERVER", "start_time": "2026-12-28T11:39:15.003Z", "duration_ms": 19.0, "otel_status_code": "OK", "grpc_status_code": 0},
+    {"kind": "span", "service": "search", "trace_id": "t-201", "span_id": "a4", "parent_span_id": "a3", "operation": "geo.Geo/Nearby", "span_kind": "CLIENT", "start_time": "2026-12-28T11:39:15.004Z", "duration_ms": 6.0, "otel_status_code": "OK", "grpc_status_code": 0},
+    {"kind": "span", "service": "geo", "trace_id": "t-201", "span_id": "a5", "parent_span_id": "a4", "operation": "geo.Geo/Nearby", "span_kind": "SERVER", "start_time": "2026-12-28T11:39:15.005Z", "duration_ms": 4.0, "otel_status_code": "OK", "grpc_status_code": 0},
+    {"kind": "span", "service": "frontend", "trace_id": "t-202", "span_id": "b1", "parent_span_id": null, "operation": "GET /recommendations", "span_kind": "SERVER", "start_time": "2026-12-28T11:39:16.000Z", "duration_ms": 18.0, "otel_status_code": "OK", "http_status_code": 200},
+    {"kind": "span", "service": "frontend", "trace_id": "t-202", "span_id": "b2", "parent_span_id": "b1", "operation": "profile.Profile/GetProfiles", "span_kind": "CLIENT", "start_time": "2026-12-28T11:39:16.002Z", "duration_ms": 12.0, "otel_status_code": "OK", "grpc_status_code": 0},
+    {"kind": "span", "service": "profile", "trace_id": "t-202", "span_id": "b3", "parent_span_id": "b2", "operation": "profile.Profile/GetProfiles", "span_kind": "SERVER", "start_time": "2026-12-28T11:39:16.003Z", "duration_ms": 10.0, "otel_status_code": "OK", "grpc_status_code": 0},
+
+    {"kind": "k8s", "service": "frontend", "name": "frontend", "namespace": "hotel-reservation", "resource": "Deployment", "status": "Available", "replicas": 1},
+    {"kind": "k8s", "service": "reservation", "name": "reservation-5c9d8", "namespace": "hotel-reservation", "resource": "Pod", "status": "Running", "restart_count": 0},
+    {"kind": "k8s", "service": "mongodb-reservation", "name": "mongodb-reservation-6f7b4", "namespace": "hotel-reservation", "resource": "Pod", "status": "Running", "restart_count": 0},
+    {"kind": "k8s", "service": "profile", "name": "profile-7d5f6", "namespace": "hotel-reservation", "resource": "Pod", "status": "Running", "restart_count": 0},
+    {"kind": "k8s", "service": "memcached-profile", "name": "memcached-profile-84b6c", "namespace": "hotel-reservation", "resource": "Pod", "status": "Running", "restart_count": 5},
+    {"kind": "k8s", "service": "kube-proxy", "name": "kube-proxy-q8w2z", "namespace": "kube-system", "resource": "Pod", "status": "Running", "restart_count": 0}
+  ]
+}

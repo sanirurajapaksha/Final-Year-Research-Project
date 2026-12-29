@@ -28,8 +28,11 @@
 
 **Dashboard:** the **M1 · Context** stage of the team app (`python -m streamlit run src/argus/demo/app.py`). It runs M1 on the incident's telemetry inside the pipeline, and its details show the graph (`report.graph_dot`) and every signal kept or pruned with its reason (`report.report_data`).
 
-**Results** (n = 1, synthetic):
+**Results** (synthetic scenarios):
+- `experiments/2026-12-28_m1_three_scenarios/` (n = 3): Stage 2 loses no evidence, but keeps some noise when the faulty service sends no traces, and prunes nothing when no failed request was traced. The faulty service reaches the context in 2 of 3: M1 misses a database whose only evidence is an INFO log.
 - `experiments/2026-10-11_m1_stage1_nrr/`: Stage 1 alone.
 - `experiments/2026-10-18_m1_stage2_failing_path/`: Stage 2 removes the 3 noise signals that Stage 1 keeps, with no evidence lost.
 
-**Tests:** `tests/unit/context/`, and `tests/integration/test_m1_reads_m4_output.py` for reading M4's real output. The dashboard is tested in `tests/integration/test_demo.py` and `test_demo_app.py`.
+**Live telemetry (SREGym):** `collect_telemetry` in `src/argus/integrations/sregym/telemetry.py` reads traces from Jaeger and error logs from Loki. Pod status and Prometheus metrics are not collected yet. How to run it: `docs/sregym/run-argus.md`.
+
+**Tests:** `tests/unit/context/`, and `tests/integration/test_m1_reads_m4_output.py` for reading M4's real output. The dashboard is tested in `tests/integration/test_demo.py` and `test_demo_app.py`, and the live telemetry in `test_sregym_mcp.py` and `test_sregym_telemetry.py`.
