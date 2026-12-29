@@ -102,7 +102,7 @@ def send(payload: dict, key: str) -> tuple[dict | None, str, float]:
             with urllib.request.urlopen(request, timeout=CALL_TIMEOUT_S) as response:
                 out["reply"] = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:  # the body says why (no key in it)
-            out["error"] = f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}"
+            out["error"] = f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:2000]}"
         except Exception as exc:  # noqa: BLE001 - a failed call is a result here
             out["error"] = f"{type(exc).__name__}: {exc}"
 
