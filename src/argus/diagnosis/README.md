@@ -17,7 +17,7 @@
 
 ## Switches
 
-M2 reads seven environment variables. A value set in code wins over each of them.
+M2 reads its environment variables below. A value set in code wins over each of them.
 
 | Variable | Unset (default) | Set |
 |---|---|---|
@@ -34,6 +34,7 @@ M2 reads seven environment variables. A value set in code wins over each of them
 | `ARGUS_M2_DEVILS_ADVOCATE` | M2 stops as soon as its stop rule is met | `on`: before it stops for the first time, M2 runs the test of its strongest rival, once (see Devil's advocate below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_EXPLAIN_ALL` | M2 stops without asking what its cause leaves unexplained | `on`: before it stops for the first time, M2 runs one read aimed at a failing component the cause doesn't explain, if there is one (see Explain every symptom below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 | `ARGUS_M2_TWO_CAUSES` | M2 answers with one cause | `on`: when the top guess and a guess about a component it doesn't explain were each borne out by their own reads, both are the answer, each with its fix (see Two causes below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
+| `ARGUS_M2_FAULT_RULES` | without the model, M2 guesses from its short table of common faults | `on`: rule mode names the fault M1 or the sweep sees now (a taint the pods don't tolerate, a node that is gone, an image that can't be pulled, a deployment scaled to 0, a refused database login) with its exact values, and tests it with a read that shows it (see Fault rules below). `off`, `0`, `false`, `no` keep it off; any other value stops the run |
 
 `ARGUS_M2_PRESET` lets a SREGym run test any version of M2 without changing how the agent builds M2's config. `DiagnosisConfig(k=2)` keeps `k=2` whatever the variable says, and `preset(name)` never reads it. Every trajectory names the version in its start line. `use_eig` counts only with `ARGUS_M2_EIG=on`: without it, `A2` and `A3` run the same.
 
@@ -220,6 +221,26 @@ The second cause is the guess M2 believes most after the top one that meets both
 - each cause gets its own fix; a second fix that repeats the first is sent once.
 
 Anything less stays one cause, as before. The finish line records `second_cause` and `second_component`. Every version of M2 gets the switch: not a preset flag.
+
+## Fault rules
+
+With `ARGUS_M2_FAULT_RULES=on`, rule mode drafts the faults the cluster already shows (`loop/named.py`). Without the model, M2 guesses from a short table: an address env var, a Service with no ready pods, a full disk, a crash loop. When the sweep or M1 has seen what is wrong, those guesses only test its symptoms. For a taint fault M2 would confirm "geo [k8s-network] Service selects no ready pods", which is true but is not the cause. With the switch on, each problem seen now that a rule knows becomes the first guess, with the cluster's values in its fault:
+
+| Seen now | Layer | The read that tests it | Borne out when |
+|---|---|---|---|
+| no node takes its pods (a taint, a node selector or affinity, too big, cordoned or not-ready nodes) | resources | `kubectl get events -n <ns> --field-selector reason=FailedScheduling` | a FailedScheduling event names its pods (none at all only weakly refutes: events expire after an hour) |
+| its pods are bound to a node that doesn't exist | resources | `kubectl get node <node>` | kubectl can't find that node |
+| its pods can't start: ImagePullBackOff, ErrImagePull, InvalidImageName (code), CreateContainerConfigError, CreateContainerError (app-config) | code / app-config | `kubectl get pods -n <ns>` | one of its pods is in such a state; all of them running and ready refutes it |
+| scaled to 0 replicas | resources | `kubectl get <kind> <name> -n <ns>` | READY wants 0 pods; more than 0 refutes it |
+| a refused login or missing permission in a log line (`not authorized`, `Access denied for user`, `password authentication failed`, `NOAUTH`, ...) | dependency | `kubectl logs <kind>/<client> -n <ns> --tail=200` | the client still logs a refusal; logs without one only weakly refute it |
+
+- **Generic guesses:** such a guess explains its component, and a login guess also the client that logged it. The table's generic guesses about those components are not drafted: a second true guess about the same component would split the belief so that neither stops the loop. If the read refutes the rule's guess, those generic guesses don't come back either.
+- **The fault's words:** a login guess quotes the refused line in backticks and names the client only inside it, because M2's answer names no other component outside an exact value. M2's rule-mode answer for a rule's guess is its fault alone, with no second copy of the cluster's line.
+- **Prior:** a rule's guess takes the highest graph weight of the components it explains. A database that refused geo's login looks healthy itself, but the evidence against it is geo's.
+- **Whom a login blames:** the datastore that refused it, when M2 can tell which one. That is a datastore named in the line, else the one the client calls in M1's graph, else the one whose name shares a word with the client's (`mongodb-geo` for `geo`). Each step is narrowed by the kind of database the line's wording points at (MongoDB's `not authorized on`, MySQL's `Access denied for user`). When two still fit, or none does, the client is blamed. SREGym blames the database in its MongoDB, MariaDB and Redis login faults, and the client in its Saleor role faults and its rotated-password faults (4 of the 145 dev problems), which this rule gets wrong.
+- **Scope:** only guesses these rules drafted are judged by these rules, so an LLM guess with the same read is judged as before. A file's `permission denied` is not a refused login, and neither is an image pull that the registry refused.
+
+With the model on, these rules are what M2 falls back to when a draft fails. Every version of M2 gets the switch: not a preset flag.
 
 ## Measuring M2
 

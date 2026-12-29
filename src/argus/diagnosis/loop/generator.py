@@ -8,7 +8,8 @@ import re
 
 from argus.diagnosis.core.models import DiagContext, HypothesisSpec
 from argus.diagnosis.core.readonly import is_read_only
-from argus.diagnosis.loop.clues import NONE, layer_score
+from argus.diagnosis.loop.clues import NONE, STRONG, layer_score
+from argus.diagnosis.loop.named import named_hypotheses
 
 # (layer, fault, test template, what the test shows if the fault is real)
 SIGNATURES = [
@@ -105,11 +106,15 @@ class RuleGenerator:
     With `use_clues` (the default) each guess's confidence comes from clues.layer_score, and within a
     candidate the layers the evidence points at come first. Without it every guess gets 0.5, as in
     the Almanac's plain rule fallback.
+
+    With `named` (ARGUS_M2_FAULT_RULES) the faults the cluster shows now come first, each with its exact
+    values (loop/named.py), and the table's guesses about the components they explain are left out.
     """
 
-    def __init__(self, use_clues: bool = True, per_component: int | None = None) -> None:
+    def __init__(self, use_clues: bool = True, per_component: int | None = None, named: bool = False) -> None:
         self.use_clues = use_clues
         self.per_component = per_component  # see validate(): spread a round over rival components
+        self.named = named
 
     def draft(
         self,
@@ -118,8 +123,14 @@ class RuleGenerator:
         refuted: set[tuple[str, str]] = frozenset(),
         next_id: int = 1,
     ) -> list[HypothesisSpec]:
-        specs: list[HypothesisSpec] = []
+        found = named_hypotheses(ctx, STRONG if self.use_clues else 0.5) if self.named else []
+        explained = {c for spec in found for c in spec.explains}
+        rank = {c.service: i for i, c in enumerate(ctx.candidates)}
+        # The cluster's own faults first, in the candidates' order (a stable sort keeps a component's order).
+        specs = sorted(found, key=lambda s: rank.get(s.component, len(rank)))
         for c in ctx.candidates:
+            if c.service in explained:
+                continue  # a named fault explains it: the table's guesses would only test its symptoms
             own = [
                 HypothesisSpec(
                     component=c.service,

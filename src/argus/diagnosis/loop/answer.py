@@ -59,6 +59,21 @@ OTHER_SELECTORS = re.compile(r"(?:node|pod)\s?selector")
 # What a fault does, by the words of its layer and fault (the first match wins). No other component is
 # named: only "it", its pods and the requests to it.
 EFFECTS = [
+    # The fault rules' own wordings (loop/named.py), before the words they contain ("resources", "config").
+    (
+        ("refuses the login or queries",),
+        "it refuses its clients' logins or queries, so the requests that need it fail",
+    ),
+    (
+        ("login or queries to a dependency",),
+        "its logins or queries are refused, so the requests that need them fail",
+    ),
+    (("scaled to 0",), "no pods run it, so every request to it fails"),
+    (
+        ("bound to a node that doesn't exist",),
+        "its pods are stuck on a node that is gone, so requests to it fail",
+    ),
+    (("can't start",), "its pods can't start, so requests to it fail"),
     (("image", "pull"), "its pods can't start, so requests to it fail"),
     (
         ("taint", "toleration", "schedul", "pending", "affinity", "nodeselector", "node selector", "cordon"),
@@ -244,8 +259,9 @@ def compose(kind: str, component: str, namespace: str, parts: AnswerParts) -> st
 
 
 def _template_mechanism(top: HypothesisSpec, facts: list[str]) -> str:
-    """The hypothesis's fault, then what the cluster shows about the origin: its exact values."""
-    if not facts:
+    """The hypothesis's fault, then what the cluster shows about the origin: its exact values. A fault
+    rule's guess (loop/named.py) already holds the cluster's line, so it stands alone."""
+    if not facts or top.named:
         return top.fault
     return f"{top.fault}; the cluster shows: {facts[0].split(': ', 1)[1]}"
 

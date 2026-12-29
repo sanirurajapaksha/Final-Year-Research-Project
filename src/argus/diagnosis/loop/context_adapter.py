@@ -98,7 +98,16 @@ def adapt(context: SemanticContext, namespace: str, scheme: Scheme = "almanac") 
         failing=list(context.failing_services),
         problems=_problems(context),
         links=list(context.dependencies),
+        signals=_signals(context),
     )
+
+
+def _signals(context: SemanticContext) -> dict[str, list[tuple[str, str, str]]]:
+    """Every kept signal per component, as (source, name, evidence), in M1's order."""
+    signals: dict[str, list[tuple[str, str, str]]] = {}
+    for signal in context.kept_signals:
+        signals.setdefault(signal.service, []).append((signal.source, signal.name, signal.evidence))
+    return signals
 
 
 def _problems(context: SemanticContext) -> dict[str, list[tuple[str, str]]]:
