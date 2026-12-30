@@ -383,3 +383,93 @@ def test_among_workloads_the_one_whose_shown_errors_started_first_comes_first():
         outputs, [pod("api-1", "api", containers=("api",)), pod("zeta-1", "zeta", containers=("zeta",))]
     )
     assert [f.component for f in made] == ["zeta", "api"]
+
+
+# ---------- logs that are gone ----------
+
+# What the kubelet sent live in place of a crashed run's logs (revoke_auth_mongodb-1, 30 Dec).
+GONE = "unable to retrieve container logs for containerd://" + "e2d1b33037" * 6
+FTL = "FTL cmd/geo/db.go:39 > not authorized on geo-db to execute command"
+SYMLINK = (
+    'failed to try resolving symlinks in path "/var/log/pods/hotel_geo-1_ab12/geo/0.log": '
+    "lstat /var/log/pods/hotel_geo-1_ab12/geo/0.log: no such file or directory"
+)
+
+
+def previous(name: str, container: str) -> str:
+    return PREVIOUS.format(pod=name, ns="hotel", container=container, tail=LOG_TAIL)
+
+
+def crashing(containers: tuple[str, ...] = ("geo",)) -> _Pod:
+    return pod(problem="CrashLoopBackOff", restarted="geo", restart_s=20, containers=containers)
+
+
+def gone_run(outputs: dict[str, str]) -> tuple[list[Finding], SweepReport]:
+    report = SweepReport("hotel", NOW)
+    found = [Finding("geo", "CrashLoopBackOff", "crashing now", True, 0)]
+    return log_findings(FakeReadExecutor(outputs), "hotel", [crashing()], found, report), report
+
+
+def test_a_crashed_run_whose_logs_are_gone_gives_way_to_the_run_now():
+    outputs = {previous("geo-1", "geo"): GONE + "\n", current("geo-1", "geo"): f"{at(5)}{FTL}\n"}
+    lines, report = gone_run(outputs)
+    assert [(f.signal, f.now, f.text) for f in lines] == [
+        ("log_fatal", True, f"fatal error in its logs now: {FTL} (x1, last 5s ago)")
+    ]
+    assert [(r["command"], r["ok"]) for r in report.reads] == [
+        (previous("geo-1", "geo"), False),
+        (current("geo-1", "geo"), True),
+    ]
+    assert report.reads[0]["note"].startswith("no logs: unable to retrieve container logs for containerd://")
+    assert "geo" in report.logs_read
+
+
+def test_a_crashed_run_whose_read_fails_gives_way_to_the_run_now_too():
+    lines, report = gone_run({current("geo-1", "geo"): f"{at(5)}{FTL}\n"})
+    assert [f.signal for f in lines] == ["log_fatal"]
+    assert [r["command"] for r in report.reads] == [previous("geo-1", "geo"), current("geo-1", "geo")]
+
+
+def test_when_the_run_now_has_no_logs_either_the_workload_has_no_log_line():
+    lines, report = gone_run({previous("geo-1", "geo"): GONE + "\n"})  # the read of the run now fails
+    assert lines == []
+    assert [r["ok"] for r in report.reads] == [False, False]
+    assert "geo" not in report.logs_read
+
+
+def test_a_crashed_run_with_logs_needs_no_other_read():
+    reads = FakeReadExecutor({previous("geo-1", "geo"): f"{at(25)}{FTL}\n"})
+    log_findings(reads, "hotel", [crashing()], [], SweepReport("hotel", NOW))
+    assert reads.calls == [previous("geo-1", "geo")]
+
+
+def test_only_a_crashed_runs_read_carries_the_run_now_of_the_container_that_crashed():
+    [read] = plan([crashing(containers=("proxy", "geo"))], {"geo": 0}, "hotel")
+    assert read.instead == current("geo-1", "geo") and is_read_only(read.instead)
+    [running] = plan([pod()], {}, "hotel")
+    assert running.instead == ""
+
+
+@pytest.mark.parametrize("notice", [GONE, f"{at(1)}{GONE}", SYMLINK], ids=["gone", "with-time", "symlink"])
+def test_the_kubelets_answer_in_place_of_logs_is_no_error_and_no_logs(notice):
+    report = SweepReport("hotel", NOW)
+    command = current("geo-1", "geo")
+    reads = FakeReadExecutor({command: notice + "\n"})
+    assert log_findings(reads, "hotel", [pod()], [], report) == []
+    assert reads.calls == [command]  # a run that did not crash has no other run to read
+    assert (report.reads[0]["ok"], report.reads[0]["note"][:9]) == (False, "no logs: ")
+    assert "geo" not in report.logs_read
+
+
+def test_a_notice_among_real_lines_is_dropped_and_the_lines_are_kept():
+    report = SweepReport("hotel", NOW)
+    output = f"{GONE}\n{at(300)}ERR query failed\n"
+    [line] = log_findings(FakeReadExecutor({current("geo-1", "geo"): output}), "hotel", [pod()], [], report)
+    assert line.text == "past only: error in its logs: ERR query failed (x1, last 5m ago)"
+    assert (report.reads[0]["ok"], report.reads[0]["note"]) == (True, "")
+
+
+def test_an_app_line_that_only_uses_the_same_words_is_still_an_error():
+    output = f"{at(10)}ERR sidecar: unable to retrieve container logs for containerd://abc123\n"
+    [line] = findings({current("geo-1", "geo"): output}, [pod()])
+    assert "unable to retrieve container logs" in line.text

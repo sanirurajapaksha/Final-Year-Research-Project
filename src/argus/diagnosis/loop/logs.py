@@ -7,7 +7,13 @@ log signals, but in live runs it sends nothing, so with ARGUS_M2_SWEEP_LOGS on t
 What it reads: one pod per workload, the worst one. A container that crashed in the last few minutes
 gives its crashed run (`--previous`), whose last lines say why it died; any other pod gives its last
 LOG_TAIL lines from the last LOG_SINCE. Workloads with a problem now go first, at most MAX_LOG_READS
-reads. A pod that never ran (a bad image, no node) has no logs and is skipped.
+reads. A pod that never ran (a bad image, no node) has no logs and is skipped. When the crashed run's
+logs are gone (the container was removed, as it is soon after a crash loop restarts it), the run now
+is read instead: in a crash loop its lines say the same thing, a moment later. That read is one more.
+
+What is no log line: the kubelet's own answer when it cannot give a container's logs ("unable to
+retrieve container logs for containerd://..."), which comes back as the read's output, as if the app
+had written it. It says nothing about the app, so it is dropped; a read with nothing else gave no logs.
 
 What counts as an error: a line logged at error level or worse, the way loggers write it (ERROR, ERR,
 ERRO, fail:, <error>, level=error, "level":50, E1214 ...), or a line that names a failure ("connection
@@ -38,7 +44,7 @@ run log (integrations/sregym) keeps the first 2000 characters of every read's ou
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from argus.diagnosis.loop.sweep import (
@@ -166,6 +172,11 @@ SPECIFIC_FAILURE = _phrases(p for p in FAILURES if p not in GENERIC_FAILURES)
 # What varies between lines of one error: quoted values, long hex ids and numbers.
 VARYING = re.compile(r"\"[^\"]*\"|'[^']*'|\b[0-9a-f]{8,}\b|\d+", re.IGNORECASE)
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")  # the addresses prompts.clean redacts
+# The kubelet's answer in place of logs it cannot give, a whole line: the container is gone, or its log file.
+NO_LOGS = re.compile(
+    r"^(?:unable to retrieve container logs for \S+://\S+"
+    r'|failed to try resolving symlinks in path "/var/log/pods/[^"]*": .*)$'
+)
 
 
 @dataclass
@@ -186,6 +197,7 @@ class _LogRead:
     command: str
     crashed: bool  # the run that crashed (--previous), not the one running now
     crashed_s: float | None  # when that run ended
+    instead: str = ""  # a crashed run's read whose logs are gone gives way to this one: the run now
 
 
 def log_findings(
@@ -206,6 +218,9 @@ def log_findings(
     made: list[tuple[float, Finding]] = []
     for read in plan(pods, ranks, namespace):
         output = _read_text(reads, read.command, report)
+        if output is None and read.instead:  # the crashed run's logs are gone: the run now has its lines
+            read = replace(read, command=read.instead, crashed=False, crashed_s=None, instead="")
+            output = _read_text(reads, read.command, report)
         errors = error_lines(output, report.at, ip_names) if output is not None else []
         if output is not None:
             report.logs_read.add(read.workload)
@@ -218,7 +233,8 @@ def log_findings(
 def plan(pods: list[_Pod], ranks: dict[str, int], namespace: str) -> list[_LogRead]:
     """One read per workload with a pod that has run: that pod's crashed run when one of its containers
     crashed in the last CRASH_WINDOW_S, else its recent lines. `ranks`: workloads with a problem now and
-    how bad it is; they go first, worst first. Then crashes, then by name; at most MAX_LOG_READS."""
+    how bad it is; they go first, worst first. Then crashes, then by name; at most MAX_LOG_READS. A
+    crashed run's read carries the read of the run now, made only if the crashed run has no logs."""
     planned: list[_LogRead] = []
     for workload, group in _by_owner(pods).items():
         ran = [p for p in group if p.ran and p.containers]
@@ -235,7 +251,12 @@ def plan(pods: list[_Pod], ranks: dict[str, int], namespace: str) -> list[_LogRe
             tail=LOG_TAIL,
             since=LOG_SINCE,
         )
-        planned.append(_LogRead(workload, command, crashed, pod.last_restart_s))
+        instead = ""
+        if crashed:
+            instead = CURRENT.format(
+                pod=pod.name, ns=namespace, container=pod.restarted, tail=LOG_TAIL, since=LOG_SINCE
+            )
+        planned.append(_LogRead(workload, command, crashed, pod.last_restart_s, instead))
     planned.sort(key=lambda r: (ranks.get(r.workload, math.inf), not r.crashed, r.workload))
     return planned[:MAX_LOG_READS]
 
@@ -247,14 +268,32 @@ def _worst_pod(pod: _Pod) -> tuple:
 
 
 def _read_text(reads: ReadExecutor, command: str, report: SweepReport) -> str | None:
-    """One log read's output; None when it failed. The read is noted in the report either way."""
+    """One log read's output, without the kubelet's answers in place of logs; None when it failed or
+    gave no logs. The read is noted in the report either way."""
     result = guarded_run(reads, command)
-    note = ""
+    note, output = "", result.output if result.ok else None
     if not result.ok:
         first = result.output.strip().splitlines()[0] if result.output.strip() else "failed"
         note = clean(first, MESSAGE_CHARS)
-    report.reads.append({"what": "logs", "command": command, "ok": result.ok, "note": note})
-    return result.output if result.ok else None
+    else:
+        lines = result.output.splitlines()
+        kept = [line for line in lines if not _no_logs(line)]
+        if len(kept) < len(lines):
+            output = "\n".join(kept) + "\n"
+            if not any(line.strip() for line in kept):
+                notice = next(line for line in lines if _no_logs(line))
+                note, output = clean(f"no logs: {_body(notice)}", MESSAGE_CHARS), None
+    report.reads.append({"what": "logs", "command": command, "ok": output is not None, "note": note})
+    return output
+
+
+def _body(line: str) -> str:
+    """A line without the time `kubectl logs --timestamps` put before it."""
+    return STAMP.sub("", line.strip(), count=1)
+
+
+def _no_logs(line: str) -> bool:
+    return bool(NO_LOGS.match(_body(line)))
 
 
 def _finding(read: _LogRead, errors: list[LogError], unhealthy: bool) -> tuple[float, Finding]:
