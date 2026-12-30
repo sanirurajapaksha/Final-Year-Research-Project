@@ -65,6 +65,11 @@ HUMAN_NOTE = (
     "human_pr_required: the diagnosed fault is in the service's own code, which no kubectl command "
     "can fix safely, so M2 proposes no write."
 )
+# Why a person gets a stopgap restart, when the fixer said nothing else (service.py, tentative fixes).
+STOPGAP_NOTE = (
+    "M2 has no fix for this fault, so a person gets a restart of {component} as a stopgap only: "
+    "it does not fix the cause."
+)
 SIZE = re.compile(r"(\d+)(Ki|Mi|Gi|Ti)")
 
 
