@@ -29,6 +29,7 @@ DEVILS_ADVOCATE_SWITCH = "ARGUS_M2_DEVILS_ADVOCATE"  # on: before the first stop
 SECOND_LOOK_SWITCH = "ARGUS_M2_SECOND_LOOK"  # on: a problem only minutes old is swept again before it counts
 EXPLAIN_ALL_SWITCH = "ARGUS_M2_EXPLAIN_ALL"  # on: before the first stop, read what the cause leaves out
 TWO_CAUSES_SWITCH = "ARGUS_M2_TWO_CAUSES"  # on: two independent causes, each borne out, are both the answer
+FAULT_RULES_SWITCH = "ARGUS_M2_FAULT_RULES"  # on: the rules name the fault the cluster shows, exact values
 ON = ("1", "true", "yes", "on")
 OFF = ("", "0", "false", "no", "off")
 
@@ -133,6 +134,11 @@ class DiagnosisConfig:
     # each borne out by their own read and together hold most of the belief, M2 stops with both as the
     # answer (loop/two_causes.py). None reads ARGUS_M2_TWO_CAUSES (off unless set). Not a preset flag.
     two_causes: bool | None = None
+    # Fault rules: rule mode drafts the faults M1 and the sweep see now (a taint the pods don't tolerate,
+    # a deployment scaled to 0, a refused login) with their exact values, instead of the table's generic
+    # guesses about those components (loop/named.py). None reads ARGUS_M2_FAULT_RULES (off unless set).
+    # Not a preset flag.
+    fault_rules: bool | None = None
     params: Params = field(default_factory=Params)
 
     def __post_init__(self) -> None:
@@ -168,6 +174,8 @@ class DiagnosisConfig:
             object.__setattr__(self, "explain_all", _switch_on(EXPLAIN_ALL_SWITCH))
         if self.two_causes is None:
             object.__setattr__(self, "two_causes", _switch_on(TWO_CAUSES_SWITCH))
+        if self.fault_rules is None:
+            object.__setattr__(self, "fault_rules", _switch_on(FAULT_RULES_SWITCH))
         # Older callers pass True/False: True meant the Almanac's prior, False meant none.
         if self.graph_priors is True:
             object.__setattr__(self, "graph_priors", "almanac")

@@ -468,15 +468,19 @@ def render_answer(diagnosis: list[str], evidence: list[dict], signals: list[str]
 
 # task name -> template. A task with no template means "no LLM for this, use rules".
 PROMPTS: dict[str, Template] = {
+    # score thinks before it answers, and a host may ignore "low" and think until max_tokens runs out:
+    # the reply is then empty (two such calls in a run on 29 Dec, at 3000). 8000 leaves room for that,
+    # costs nothing unless used, stays under D-33's 16,384 and, at the speed measured, inside 60 s
+    # (experiments/2026-12-29_m2_score_tokens).
     "score": Template(
-        "score", SCORE_VERSION, render_score, max_tokens=3000, timeout_s=60.0, reasoning={"effort": "low"}
+        "score", SCORE_VERSION, render_score, max_tokens=8000, timeout_s=60.0, reasoning={"effort": "low"}
     ),
     # score_quoted writes two sentences and a quote per hypothesis before each verdict: more tokens.
     "score_quoted": Template(
         "score_quoted",
         SCORE_QUOTED_VERSION,
         render_score_quoted,
-        max_tokens=4000,
+        max_tokens=9000,
         timeout_s=60.0,
         reasoning={"effort": "low"},
     ),

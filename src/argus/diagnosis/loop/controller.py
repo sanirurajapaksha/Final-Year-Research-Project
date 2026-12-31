@@ -129,7 +129,7 @@ class Controller:
         self.cfg = config or DiagnosisConfig()
         self.llm = llm or NoLLM()
         self.reads = reads or NullReadExecutor()
-        rules = RuleGenerator(per_component=self.cfg.per_component)
+        rules = RuleGenerator(per_component=self.cfg.per_component, named=bool(self.cfg.fault_rules))
         if generator is not None:
             self.generator = generator
         elif self.cfg.generator == "llm":  # with NoLLM every draft falls straight back to the rules
@@ -298,8 +298,11 @@ class Controller:
         return new
 
     def _prior(self, hyp: HypothesisSpec, ctx: DiagContext) -> float:
-        """c(confidence) x g(component): the graph prior unless graph_priors is "off"."""
-        weight = {c.service: c.weight for c in ctx.candidates}.get(hyp.component, 1.0)
+        """c(confidence) x g(component): the graph prior unless graph_priors is "off". A fault rule's
+        hypothesis takes the highest weight of the components it explains (loop/named.py): a database
+        that refused geo's login looks healthy itself, but the evidence against it is geo's."""
+        weights = {c.service: c.weight for c in ctx.candidates}
+        weight = max(weights.get(c, 1.0) for c in [hyp.component, *hyp.explains])
         return max(hyp.confidence, 0.01) * (weight if self.cfg.graph_priors != "off" else 1.0)
 
     def _execute(self, hyp: HypothesisSpec, evidence_id: str) -> Evidence:

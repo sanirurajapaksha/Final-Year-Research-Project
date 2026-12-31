@@ -2,7 +2,7 @@ from argus.contracts import DiagnosisResult, GateDecision, SafetyVerdict, Semant
 from argus.diagnosis.core.config import DiagnosisConfig, preset
 from argus.diagnosis.core.readonly import is_read_only
 from argus.diagnosis.ports.fakes import FakeLLM, FakeReadExecutor
-from argus.diagnosis.service import blocked_verdicts, diagnose, diagnose_report
+from argus.diagnosis.service import _sent_anyway, blocked_verdicts, diagnose, diagnose_report
 
 # scenario_01 in M1 F2 form: frontend calls cart, and cart is the failing service.
 CONTEXT = SemanticContext(
@@ -207,6 +207,21 @@ def test_a_guess_the_reads_nearly_ruled_out_gets_a_low_confidence_fix():
     assert "labelled low confidence" in result.hypotheses[0].evidence[-1]
 
 
+def _diagnosis_in_fix_prompt(reads):
+    context = CONTEXT.model_copy(update={"anomalies": [CART_LOG]})
+    no_fix = {"template": "none", "target": "", "var": "", "value": "", "cited": [], "rationale": "test"}
+    llm = FakeLLM({"score": [{"verdicts": CART_SUPPORTED}], "fix": [no_fix]})
+    diagnose(context, config=TENTATIVE, llm=llm, reads=FakeReadExecutor(reads))
+    return next(values["diagnosis"] for step, values in llm.prompts if step == "fix")
+
+
+def test_the_fix_prompt_says_whether_the_reads_confirmed_the_diagnosis():
+    confirmed = _diagnosis_in_fix_prompt({CART_DEPLOYMENT: "env: CART_ADDR missing"})
+    assert "(confirmed by the reads; expected: " in confirmed
+    unconfirmed = _diagnosis_in_fix_prompt({})  # no read works, so the loop ends unsure
+    assert "(NOT confirmed by the reads, a best guess; expected: " in unconfirmed
+
+
 def test_with_tentative_off_a_weak_guess_still_gets_no_write():
     context = CONTEXT.model_copy(update={"anomalies": [CART_LOG]})
     refuted = {"H1": "strong-refute", "H2": "strong-refute", "H3": "strong-refute"}
@@ -238,3 +253,28 @@ def test_a_confirmed_code_bug_sends_a_stopgap_for_a_person_when_switched_on():
     writes = [a for a in result.actions if a.is_write]
     assert [a.command for a in writes] == ["kubectl rollout restart deployment/cart -n default"]
     assert writes[0].rationale.startswith("FOR A HUMAN")
+    reason = result.hypotheses[0].evidence[-1]  # the fixer's own reason first, then that M3 gets it anyway
+    assert reason.startswith("M3 blocked the fix `kubectl patch deployment cart")
+    assert reason.endswith(
+        "Tentative fixes are on, so M2 also sends this command to M3 for checking; a person still decides."
+    )
+
+
+def test_a_stopgap_sent_to_m3_says_why_a_person_gets_it():
+    # Live, revoke_auth_mongodb-1 on rules: no fix, so a stopgap with no reason; the judge read
+    # "Tentative fixes are on, ..." alone.
+    llm = FakeLLM({"score": [{"verdicts": CART_SUPPORTED}]})
+    reads = FakeReadExecutor({CART_DEPLOYMENT: "env: CART_ADDR missing"})
+    result = diagnose(CONTEXT, config=TENTATIVE, llm=llm, reads=reads)
+    writes = [a for a in result.actions if a.is_write]
+    assert [a.command for a in writes] == ["kubectl rollout restart deployment/cart -n default"]
+    assert result.hypotheses[0].evidence[-1] == (
+        "M2 has no fix for this fault, so a person gets a restart of cart as a stopgap only: it does not "
+        "fix the cause. Tentative fixes are on, so M2 also sends this command to M3 for checking; a person "
+        "still decides."
+    )
+
+
+def test_a_hand_over_sent_to_m3_anyway_keeps_its_own_reason():
+    assert _sent_anyway("Why a person gets it.", "cart").startswith("Why a person gets it. Tentative fixes")
+    assert _sent_anyway("  ", "cart").startswith("M2 has no fix for this fault")

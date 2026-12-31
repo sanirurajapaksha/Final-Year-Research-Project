@@ -1,0 +1,2 @@
+problem,attempt,split,source,status,diagnosis,score,dims,mitigation,variant,model,reads,elapsed_s,tokens,stop_reason,kept_first_leader,leader_changes,reads_on_rivals,refuted,revised,diagnoses,second_cause
+revoke_auth_mongodb-1,1,dev,/mnt/d/Research/SREGym/SREGym/results/1230_2357/argus/revoke_auth_mongodb-1/revoke_auth_mongodb-1_argus_results.csv,complete,True,1.0,"{""D1"": 1.0, ""D2"": 1.0, ""D3"": 1.0}",False,ach_rca +sweep +logs +judge-answer · rules,,3,1.0,0,confident,True,0,2,0,0,2,False

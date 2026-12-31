@@ -179,7 +179,7 @@ def test_each_task_sends_its_own_token_budget_and_reasoning_setting(monkeypatch)
     monkeypatch.setattr(openrouter, "complete_json", fake_complete_json('{"verdicts": []}', seen=seen))
     llm = OpenRouterLLM("m")
     llm.structured("score", ScoreAnswer, command="kubectl get pods", output="x", hypotheses={})
-    assert (seen["max_tokens"], seen["timeout_s"], seen["reasoning"]) == (3000, 60.0, {"effort": "low"})
+    assert (seen["max_tokens"], seen["timeout_s"], seen["reasoning"]) == (8000, 60.0, {"effort": "low"})
 
     monkeypatch.setattr(openrouter, "complete_json", fake_complete_json('{"hypotheses": []}', seen=seen))
     llm.structured(
@@ -194,6 +194,11 @@ def test_each_task_sends_its_own_token_budget_and_reasoning_setting(monkeypatch)
         namespace="ns",
     )
     assert (seen["max_tokens"], seen["timeout_s"], seen["reasoning"]) == (1500, 30.0, {"enabled": False})
+
+
+def test_no_task_asks_for_more_than_the_reported_runs_allow():
+    # D-33: a reply of at most 16,384 tokens in the reported runs.
+    assert all(t.max_tokens and t.max_tokens <= 16_384 for t in PROMPTS.values())
 
 
 def test_an_empty_reply_is_unavailable_not_a_crash(monkeypatch, echo_task):

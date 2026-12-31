@@ -53,6 +53,9 @@ class DiagContext(BaseModel):
     failing: list[str] = []
     problems: dict[str, list[tuple[str, str]]] = {}
     links: list[tuple[str, str]] = []
+    # Every signal M1 and the sweep kept, per component, as (source, name, evidence): what the fault rules
+    # (loop/named.py, ARGUS_M2_FAULT_RULES) name a fault from, e.g. ("k8s", "untolerated_taint", "...").
+    signals: dict[str, list[tuple[str, str, str]]] = {}
 
 
 class HypothesisSpec(BaseModel):
@@ -66,6 +69,12 @@ class HypothesisSpec(BaseModel):
     test: str  # one kubectl read; must pass is_read_only
     expected: str = ""  # what the test shows if this hypothesis is true
     source: Literal["rules", "llm"] = "rules"  # who drafted it, for the report and the experiments
+    # Which fault rule drafted it from what the cluster shows (loop/named.py): placement, missing-node,
+    # cant-start, scaled-to-zero or login; "" for every other hypothesis. Only these rules set it.
+    named: str = ""
+    # The components such a hypothesis accounts for: its own, and for a refused login also the client that
+    # logged it. Its graph prior is the highest of theirs, since the evidence came from them; [] otherwise.
+    explains: list[str] = []
 
     def label(self) -> str:
         return f"{self.component} [{self.layer}] {self.fault}"

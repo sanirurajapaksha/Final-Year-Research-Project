@@ -1,0 +1,44 @@
+{
+  "name": "live-check-llm-2",
+  "split": "dev",
+  "argus_commit": "7f5a078b3eb97daca73be636be527867081112d1",
+  "argus_uncommitted_changes": true,
+  "sregym_commit": "95b0b8577d2daa66bf97b8709a9f879a287e87a6",
+  "switches": {
+    "ARGUS_M2_FAULT_RULES": "on",
+    "ARGUS_M2_JUDGE_ANSWER": "on",
+    "ARGUS_M2_SWEEP": "on",
+    "ARGUS_M2_SWEEP_LOGS": "on",
+    "ARGUS_M2_TENTATIVE_FIXES": "on",
+    "ARGUS_M2_TRAJECTORY": "on",
+    "ARGUS_M2_USE_LLM": "1"
+  },
+  "problems": [
+    "revoke_auth_mongodb-1"
+  ],
+  "runs": [
+    {
+      "problem": "revoke_auth_mongodb-1",
+      "command": [
+        "uv",
+        "run",
+        "main.py",
+        "--agent",
+        "argus",
+        "--problem",
+        "revoke_auth_mongodb-1",
+        "--internet-access",
+        "open",
+        "--model",
+        "openrouter/deepseek/deepseek-v4.1-flash-1214"
+      ],
+      "started": "2026-12-30T17:41:36.831952+00:00",
+      "ended": "2026-12-30T17:50:36.584563+00:00",
+      "exit_code": 0,
+      "results_dir": "/mnt/d/Research/SREGym/SREGym/results/1230_2312",
+      "results_dirs_seen": [
+        "/mnt/d/Research/SREGym/SREGym/results/1230_2312"
+      ]
+    }
+  ]
+}
