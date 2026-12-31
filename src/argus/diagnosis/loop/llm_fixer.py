@@ -129,8 +129,10 @@ class FixProposer:
         ctx: DiagContext,
         evidence: list[Evidence],
         blocked: dict[str, SafetyVerdict],
+        confirmed: bool = True,
     ) -> FixOutcome:
-        outcome = self._propose(top, ctx, evidence, blocked)
+        """`confirmed` is False for a tentative fix: the prompt then says the diagnosis is a best guess."""
+        outcome = self._propose(top, ctx, evidence, blocked, confirmed)
         if outcome.action is None and outcome.for_human is None:
             # Still a command, so the flow runs on: a restart that clears the bad state, labelled as a
             # stopgap for a person (unless M3 blocked it, or the component is not a deployment name).
@@ -139,7 +141,7 @@ class FixProposer:
                 outcome.for_human = stopgap
         return outcome
 
-    def _propose(self, top, ctx, evidence, blocked) -> FixOutcome:
+    def _propose(self, top, ctx, evidence, blocked, confirmed) -> FixOutcome:
         repair = ctx.repairs.get(top.component)
         if repair is not None:
             # The sweep built a fix from the cluster's own values: the LLM chooses it, another template or
@@ -149,7 +151,7 @@ class FixProposer:
                     "sweep-fix",
                     *(t for t, (layers, _, _) in TEMPLATES.items() if top.layer in layers),
                 ]
-                outcome = self._ask(top, ctx, evidence, blocked, allowed, repair)
+                outcome = self._ask(top, ctx, evidence, blocked, confirmed, allowed, repair)
                 if outcome is not None:
                     return outcome
             return self._swept(top, ctx, repair, blocked)
@@ -162,7 +164,7 @@ class FixProposer:
             return scale
         allowed = [t for t, (layers, _, _) in TEMPLATES.items() if top.layer in layers]
         if allowed and not isinstance(self.llm, NoLLM):
-            outcome = self._ask(top, ctx, evidence, blocked, allowed)
+            outcome = self._ask(top, ctx, evidence, blocked, confirmed, allowed)
             if outcome is not None:
                 return outcome
         return self._rules(top, ctx, blocked)
@@ -198,7 +200,9 @@ class FixProposer:
 
     # ---------- the LLM path ----------
 
-    def _ask(self, top, ctx, evidence, blocked, allowed, repair: Repair | None = None) -> FixOutcome | None:
+    def _ask(
+        self, top, ctx, evidence, blocked, confirmed, allowed, repair: Repair | None = None
+    ) -> FixOutcome | None:
         lookups = self._lookups(top, ctx)
         seen = [e for e in [*evidence, *lookups] if e.ok]
         # Names may come from the logs (the env var an error names); values only from what a read showed:
@@ -210,12 +214,13 @@ class FixProposer:
         signals = {"id": "S1", "command": "M1 anomaly signals", "output": "\n".join(ctx.symptoms)}
         shown = [*({"id": e.id, "command": e.command, "output": e.output} for e in seen), signals]
         rejected = [rejected_line(cmd, v) for cmd, v in blocked.items()]
+        status = "confirmed by the reads" if confirmed else "NOT confirmed by the reads, a best guess"
         for _ in range(1 + self.max_revisions):
             try:
                 answer = self.llm.structured(
                     "fix",
                     FixAnswer,
-                    diagnosis=f"{top.label()} (confirmed by the reads; expected: {top.expected})",
+                    diagnosis=f"{top.label()} ({status}; expected: {top.expected})",
                     evidence=shown,
                     templates=[_template(t, repair) for t in allowed],
                     rejected=list(rejected),

@@ -207,6 +207,21 @@ def test_a_guess_the_reads_nearly_ruled_out_gets_a_low_confidence_fix():
     assert "labelled low confidence" in result.hypotheses[0].evidence[-1]
 
 
+def _diagnosis_in_fix_prompt(reads):
+    context = CONTEXT.model_copy(update={"anomalies": [CART_LOG]})
+    no_fix = {"template": "none", "target": "", "var": "", "value": "", "cited": [], "rationale": "test"}
+    llm = FakeLLM({"score": [{"verdicts": CART_SUPPORTED}], "fix": [no_fix]})
+    diagnose(context, config=TENTATIVE, llm=llm, reads=FakeReadExecutor(reads))
+    return next(values["diagnosis"] for step, values in llm.prompts if step == "fix")
+
+
+def test_the_fix_prompt_says_whether_the_reads_confirmed_the_diagnosis():
+    confirmed = _diagnosis_in_fix_prompt({CART_DEPLOYMENT: "env: CART_ADDR missing"})
+    assert "(confirmed by the reads; expected: " in confirmed
+    unconfirmed = _diagnosis_in_fix_prompt({})  # no read works, so the loop ends unsure
+    assert "(NOT confirmed by the reads, a best guess; expected: " in unconfirmed
+
+
 def test_with_tentative_off_a_weak_guess_still_gets_no_write():
     context = CONTEXT.model_copy(update={"anomalies": [CART_LOG]})
     refuted = {"H1": "strong-refute", "H2": "strong-refute", "H3": "strong-refute"}

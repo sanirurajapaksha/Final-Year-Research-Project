@@ -161,7 +161,7 @@ def to_result(
                 # Unless tentative fixes are on: then the same fix a confirmation would give goes to M3,
                 # labelled, so the safety layer and M4 still run. M3 checks it exactly like any other.
                 # A guess the reads nearly ruled out still gets its fix, labelled low confidence.
-                outcome = fixer.propose(top, ctx, result.evidence, blocked)
+                outcome = fixer.propose(top, ctx, result.evidence, blocked, confirmed=False)
                 lookups = outcome.lookups
                 hypotheses[0].evidence.extend(_evidence_lines(top.id, lookups))
                 candidate = outcome.action or _unblocked(outcome.for_human, blocked)
