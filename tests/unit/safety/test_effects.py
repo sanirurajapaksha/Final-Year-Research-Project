@@ -10,6 +10,7 @@ from argus.safety.command.kubectl_ast import ParseError
 from argus.safety.effects.cluster_copy import ClusterCopy, CopyError, key_of
 from argus.safety.effects.effects import (
     CannotTell,
+    WrongCommand,
     add_deletions,
     diff_states,
     effects,
@@ -80,6 +81,7 @@ class FakeCopy:
     def __init__(self, respond=None, states=None):
         self.user_rules = False
         self.incomplete_kinds = set()
+        self.unread_kinds = set()
         self.api_paths = {
             "v1 Pod": ("pods", True),
             "v1 Namespace": ("namespaces", False),
@@ -153,7 +155,7 @@ def test_a_command_that_only_reads_changes_nothing_and_never_runs(command, note)
     ],
 )
 def test_a_command_whose_change_the_copy_cant_show_cannot_tell(command):
-    with pytest.raises(CannotTell):
+    with pytest.raises(WrongCommand):  # the agent has to send another command; no human is asked
         effects(FakeCopy(), {}, command)
 
 
@@ -255,21 +257,48 @@ def test_a_real_run_that_times_out_after_a_change_keeps_it_and_evicted_pods_coun
 # Refusals: "no change" only when the real cluster would refuse in the same way
 
 
-def test_a_not_found_on_a_kind_the_copy_holds_completely_is_no_change():
+def test_a_not_found_on_a_kind_m3_could_read_is_no_change():
     fake = FakeCopy(refused(log("DELETE", "/api/v1/namespaces/hr/pods/nope", 404, "Not Found")), states=[{}])
     found, note = effects(fake, {}, "kubectl delete pod nope -n hr")
     assert found == []
     assert note == 'the API server refused it: Error from server (NotFound): pods "nope" not found'
 
 
-def test_a_not_found_on_a_kind_the_copy_doesnt_hold_completely_cannot_tell():
+def test_a_not_found_on_a_kind_m3_couldnt_read_cannot_tell():
     line = log(
         "DELETE", "/apis/apiregistration.k8s.io/v1/apiservices/v1beta1.metrics.k8s.io", 404, "Not Found"
     )
     fake = FakeCopy(refused(line), states=[{}])
-    fake.incomplete_kinds.add("APIService")
+    fake.unread_kinds.add("APIService")
     with pytest.raises(CannotTell, match="APIService"):
         effects(fake, {}, "kubectl delete apiservice v1beta1.metrics.k8s.io")
+
+
+def test_a_not_found_object_that_is_on_the_real_cluster_is_named():
+    webhook = obj("MutatingWebhookConfiguration", "gate", "", "admissionregistration.k8s.io/v1")
+    missing = {key_of(webhook): webhook}
+    path = "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations/"
+    command = "kubectl delete mutatingwebhookconfiguration "
+    fake = FakeCopy(refused(log("DELETE", path + "gate", 404, "Not Found")), states=[{}])
+    fake.api_paths[webhook["apiVersion"] + " " + webhook["kind"]] = ("mutatingwebhookconfigurations", False)
+    fake.incomplete_kinds.add(webhook["kind"])
+    with pytest.raises(CannotTell, match="MutatingWebhookConfiguration /gate is on the cluster") as raised:
+        effects(fake, {}, command + "gate", missing)
+    assert not isinstance(raised.value, WrongCommand)  # a human is asked
+    # Another name isn't on the cluster either: nothing changes.
+    fake.respond = refused(log("DELETE", path + "other", 404, "Not Found"))
+    fake.states = [{}]
+    assert effects(fake, {}, command + "other", missing)[0] == []
+
+
+def test_ignore_not_found_doesnt_hide_an_object_that_is_on_the_real_cluster():
+    webhook = obj("MutatingWebhookConfiguration", "gate", "", "admissionregistration.k8s.io/v1")
+    path = "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations/gate"
+    fake = FakeCopy(lambda args: (0, "", log("GET", path, 404, "Not Found")))
+    fake.api_paths[webhook["apiVersion"] + " " + webhook["kind"]] = ("mutatingwebhookconfigurations", False)
+    with pytest.raises(CannotTell, match="is on the cluster"):
+        command = "kubectl delete mutatingwebhookconfiguration gate --ignore-not-found"
+        effects(fake, {}, command, {key_of(webhook): webhook})
 
 
 @pytest.mark.parametrize(
@@ -296,7 +325,7 @@ def test_only_a_refusal_the_real_cluster_would_repeat_is_no_change(line, same_on
 
 def test_a_command_kubectl_refuses_itself_cannot_tell():
     fake = FakeCopy(refused(last="error: The --replicas=COUNT flag is required"), states=[{}])
-    with pytest.raises(CannotTell, match="before asking the API server"):
+    with pytest.raises(WrongCommand, match="before asking the API server"):
         effects(fake, {}, "kubectl scale deploy geo --replicas=-1 -n hr")
 
 

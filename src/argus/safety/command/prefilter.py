@@ -4,8 +4,9 @@ Rejects command shapes M3 can't reason about, before any parsing or solving:
 - anything that isn't a single `kubectl` command;
 - shell operators outside quotes: pipes, compound commands (&&, ||, ;), background (&),
   redirection (<, >), subshells;
-- command substitution (`...` or $(...)), shell variables ($), the comment character (#)
-  and multi-line input, anywhere in the string;
+- command substitution (`...` or $(...)), shell variables ($) and the comment character (#),
+  except inside single quotes, where a shell reads them as plain text;
+- multi-line input, anywhere in the string;
 - interactive or stdin forms (-i, -t, --stdin, --tty, -f -);
 - subcommands whose effect can't be checked: debug, attach, exec;
 - subcommands blocked by policy: port-forward, proxy. They change no cluster object, but they run
@@ -48,6 +49,29 @@ def tokenize(command: str) -> list[str]:
     return list(lexer)
 
 
+def outside_single_quotes(command: str) -> str:
+    """The command without the text inside single quotes. A shell changes nothing in that text, so a $
+    there is only a $. Inside double quotes a $ still counts, and a ' there is a normal character."""
+    kept = ""
+    quote = ""  # the quote we are inside: ', " or none
+    escaped = False  # the character before was a backslash that counts
+    for char in command:
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            continue
+        kept += char
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == quote:
+            quote = ""
+        elif quote == "" and char in "'\"":
+            quote = char
+    return kept
+
+
 def find_subcommand(tokens: list[str]) -> str | None:
     """Return the kubectl subcommand (e.g. "scale"), skipping global flags before it."""
     skip_next = False
@@ -68,11 +92,12 @@ def check(command: str) -> str | None:
         return "empty command"
     if "\n" in command or "\r" in command:
         return "multi-line command"
-    if "`" in command or "$(" in command:
+    unquoted = outside_single_quotes(command)
+    if "`" in unquoted or "$(" in unquoted:
         return "command substitution"
-    if "$" in command:
+    if "$" in unquoted:
         return "shell variable ($)"
-    if "#" in command:
+    if "#" in unquoted:
         return "comment character (#)"
 
     try:

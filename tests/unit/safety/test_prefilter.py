@@ -1,6 +1,6 @@
 import pytest
 
-from argus.safety.command.prefilter import check, tokenize
+from argus.safety.command.prefilter import check, outside_single_quotes, tokenize
 
 
 @pytest.mark.parametrize(
@@ -10,6 +10,9 @@ from argus.safety.command.prefilter import check, tokenize
         "kubectl -n hr scale deploy geo --replicas=2",
         'kubectl patch deploy geo -n hr -p \'{"spec":{"replicas":2}}\'',
         "kubectl annotate deploy geo -n hr note='a;b|c'",
+        # a shell reads text in single quotes as it is
+        "kubectl run test --image=busybox -n hr --command -- sh -c 'echo $? && echo `date` # done'",
+        'kubectl patch cronjob log -n hr -p \'{"a":"echo $(date)"}\'',
         # plans/M3_flow.md §3.2: these go on to the parser
         "kubectl edit deploy geo -n hr",
         "kubectl wait deploy/geo --for=condition=Available -n hr",
@@ -52,12 +55,26 @@ def test_plain_kubectl_commands_pass(command):
         ("kubectl scale deployment geo --replicas=5 # -n kube-system", "comment character"),
         ("kubectl scale deployment geo --replicas=5 -n $NS", "shell variable"),
         ("kubectl scale deployment geo --replicas=5 -n ${NS:-kube-system}", "shell variable"),
+        # double quotes don't stop a shell, and a ' inside them doesn't start a quote
+        ('kubectl delete pod "$POD" -n hr', "shell variable"),
+        ('kubectl delete pod "$(whoami)" -n hr', "command substitution"),
+        ('kubectl annotate deploy geo note="it\'s $HOME" -n hr', "shell variable"),
+        ("kubectl annotate deploy geo note=\\'$HOME\\' -n hr", "shell variable"),
+        ("kubectl annotate deploy geo note='a'$HOME'b' -n hr", "shell variable"),
+        ("kubectl annotate deploy geo note=$'a' -n hr", "shell variable"),
     ],
 )
 def test_rejected_shapes(command, reason_part):
     reason = check(command)
     assert reason is not None
     assert reason_part in reason
+
+
+def test_outside_single_quotes():
+    assert outside_single_quotes("a '$b' c") == "a ' c"
+    assert outside_single_quotes('a "$b" c') == 'a "$b" c'
+    assert outside_single_quotes('a "it\'s $b" c') == 'a "it\'s $b" c'
+    assert outside_single_quotes('"a\\"" \'$b\'') == '"a\\"" \''
 
 
 def test_tokenize_does_not_treat_hash_as_a_comment():

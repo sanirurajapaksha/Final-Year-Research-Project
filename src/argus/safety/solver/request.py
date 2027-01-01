@@ -40,6 +40,18 @@ def not_counted(unread):
     return names
 
 
+def with_doubtful_pods_down(objects, taken_at):
+    """(the same objects, but the pods that may be crashing count as not ready; the keys of those pods)."""
+    changed = []
+    doubtful = []
+    for obj in objects:
+        if obj["kind"] == "Pod" and lookups.is_ready(obj) and lookups.may_be_crashing(obj, taken_at):
+            doubtful.append(key_of(obj))
+            obj = lookups.as_not_ready(obj)
+        changed.append(obj)
+    return changed, doubtful
+
+
 def request_for(effects, objects, timeout_ms, rules):
     """The solver request for one command: its effects list, the snapshot's objects and the rules."""
     by_key = {}

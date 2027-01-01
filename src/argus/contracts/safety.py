@@ -46,6 +46,8 @@ class Verdict(BaseModel):
 
     command: str
     decision: str  # "APPROVE" or "BLOCK"
+    # True: M3 couldn't finish its check, so it doesn't know. Blocked, unless a person allows it.
+    needs_human: bool = False
     reason: str
     stage: str  # the step that decided: "prefilter", "effects", "facts" or "solver"
     z3_result: str | None = None  # "sat", "unsat" or "unknown"; None if Z3 wasn't reached

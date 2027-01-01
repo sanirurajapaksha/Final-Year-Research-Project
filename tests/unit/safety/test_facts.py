@@ -7,7 +7,12 @@ from argus.safety.effects.cluster_copy import key_of
 from argus.safety.rules import Rules, read_rules
 from argus.safety.solver import facts, lookups
 from argus.safety.solver.compiler import solve
-from argus.safety.solver.request import not_counted, request_for, touched_workloads
+from argus.safety.solver.request import (
+    not_counted,
+    request_for,
+    touched_workloads,
+    with_doubtful_pods_down,
+)
 
 
 def meta(name, namespace="hr", owner=None, labels=None):
@@ -323,6 +328,56 @@ def test_a_user_can_allow_a_workload_to_stop():
     effects = [changed("Deployment hr/geo", "spec.replicas", 1, 0)]
     assert solve(request_for(effects, objects, 2000, rules))["z3_result"] == "unsat"
     assert solve(request_for(effects, objects, 2000, Rules()))["z3_result"] == "sat"
+
+
+def test_the_users_minimum_counts_for_the_replica_sets_deleted_with_the_deployment():
+    objects = GEO_APP
+    effects = [{"object": key_of(obj), "action": "deleted"} for obj in objects]
+    allowed = Rules(minimum_pods={"hr/geo": 0})
+    assert solve(request_for(effects, objects, 2000, allowed))["z3_result"] == "unsat"
+    # Not for another Deployment's ReplicaSet, and not without the setting.
+    other = Rules(minimum_pods={"hr/rate": 0})
+    assert solve(request_for(effects, objects, 2000, other))["z3_result"] == "sat"
+    assert solve(request_for(effects, objects, 2000, Rules()))["z3_result"] == "sat"
+
+
+# ---- a pod that may be crashing again and again ----
+
+NOW = "2027-01-02T10:00:00Z"
+
+
+def restarted_pod(restarts=4, last_began="2027-01-02T09:58:50Z", began="2027-01-02T09:59:45Z"):
+    """A pod that is ready now. Its container's last run ended at 09:59:00, out of memory."""
+    result = pod()
+    last = {"reason": "OOMKilled", "startedAt": last_began, "finishedAt": "2027-01-02T09:59:00Z"}
+    container = {"name": "geo", "ready": True, "restartCount": restarts}
+    container["state"] = {"running": {"startedAt": began}}
+    container["lastState"] = {"terminated": last}
+    result["status"]["containerStatuses"] = [container]
+    return result
+
+
+@pytest.mark.parametrize(
+    ("changed_pod", "taken_at", "expected"),
+    [
+        (restarted_pod(), NOW, True),
+        (restarted_pod(restarts=3), NOW, False),  # a few restarts at the start are normal
+        (restarted_pod(restarts=24, last_began="2027-01-01T08:00:00Z"), NOW, False),  # the node restarted
+        (restarted_pod(), "2027-01-02T10:01:00Z", False),  # it runs longer than a minute: it recovered
+        (restarted_pod(), "", False),  # the snapshot doesn't say when it was taken
+        (pod(), NOW, False),
+    ],
+)
+def test_may_be_crashing(changed_pod, taken_at, expected):
+    assert lookups.may_be_crashing(changed_pod, taken_at) is expected
+
+
+def test_doubtful_pods_count_as_not_ready_in_a_copy_only():
+    objects = [deployment(), replica_set(), restarted_pod()]
+    down, doubtful = with_doubtful_pods_down(objects, NOW)
+    assert doubtful == ["Pod hr/geo-1-a"]
+    assert lookups.is_ready(objects[2]) and not lookups.is_ready(down[2])
+    assert with_doubtful_pods_down(GEO_APP, NOW) == (GEO_APP, [])
 
 
 def test_the_users_protected_namespaces():

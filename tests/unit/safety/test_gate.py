@@ -145,7 +145,7 @@ def test_a_wrong_rules_file_blocks_the_command(monkeypatch, verifiers, tmp_path)
     monkeypatch.setenv("ARGUS_M3_RULES", str(path))
     verdict = gate.check(write(COMMAND), snapshot=empty_snapshot(), settings=Settings(kube_context=""))
     assert verdict.decision is GateDecision.BLOCK
-    assert verdict.reason.startswith("the rules file: ")
+    assert verdict.reason.startswith("M3 isn't working: the rules file: ")
     assert "no built-in rule I9" in verdict.reason
     assert verifiers == []
 
@@ -183,7 +183,7 @@ def test_a_failed_snapshot_read_blocks_the_command(monkeypatch):
     monkeypatch.setattr(gate, "read_snapshot", failing_read_snapshot)
     verdict = gate.check(write(COMMAND), settings=Settings(kube_context="kind-kind"))
     assert verdict.decision is GateDecision.BLOCK
-    assert verdict.reason.startswith("could not read the cluster snapshot: ")
+    assert verdict.reason.startswith("M3 isn't working: could not read the cluster snapshot: ")
 
 
 def test_a_prefilter_rejection_comes_back_with_the_command_byte_exact():
