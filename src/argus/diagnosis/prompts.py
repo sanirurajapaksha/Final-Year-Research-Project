@@ -335,7 +335,7 @@ def render_draft(
 
 # ---------- fix: pick a fix template and fill in its values from the evidence ----------
 
-FIX_VERSION = "fix-v4"
+FIX_VERSION = "fix-v5"  # v5: an M3 block in <rejected> also shows M3's counterexample (D-19)
 
 
 def render_fix(
@@ -372,7 +372,9 @@ def render_fix(
             "- sweep-fix, when listed, is a fix M2 built from values it read from the cluster: choose it",
             "  when it repairs the diagnosed fault, and give only target and cited.",
             "- In cited, list the evidence ids (E1, L1, ...) that show each value you used.",
-            "- Do not propose anything listed in <rejected>; the reason it was rejected is given.",
+            "- Do not propose anything listed in <rejected>; the reason it was rejected is given. For a",
+            "  command M3 blocked, its counterexample shows the values that break M3's rule: a different",
+            "  fix must not break that rule the same way.",
             "",
             wrap("diagnosis", diagnosis, cap=1000),
             wrap("evidence", shown or "(no evidence)", cap=8000),
@@ -466,15 +468,19 @@ def render_answer(diagnosis: list[str], evidence: list[dict], signals: list[str]
 
 # task name -> template. A task with no template means "no LLM for this, use rules".
 PROMPTS: dict[str, Template] = {
+    # score thinks before it answers, and a host may ignore "low" and think until max_tokens runs out:
+    # the reply is then empty (two such calls in a run on 29 Dec, at 3000). 8000 leaves room for that,
+    # costs nothing unless used, stays under D-33's 16,384 and, at the speed measured, inside 60 s
+    # (experiments/2026-12-29_m2_score_tokens).
     "score": Template(
-        "score", SCORE_VERSION, render_score, max_tokens=3000, timeout_s=60.0, reasoning={"effort": "low"}
+        "score", SCORE_VERSION, render_score, max_tokens=8000, timeout_s=60.0, reasoning={"effort": "low"}
     ),
     # score_quoted writes two sentences and a quote per hypothesis before each verdict: more tokens.
     "score_quoted": Template(
         "score_quoted",
         SCORE_QUOTED_VERSION,
         render_score_quoted,
-        max_tokens=4000,
+        max_tokens=9000,
         timeout_s=60.0,
         reasoning={"effort": "low"},
     ),

@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-29T06:34:11+00:00",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "prompt": {
+    "task": "score",
+    "version": "score-v2"
+  },
+  "settings": {
+    "now, any host": {
+      "max_tokens": 3000,
+      "reasoning": {
+        "effort": "low"
+      },
+      "provider": {
+        "require_parameters": true
+      }
+    },
+    "now, DeepSeek host": {
+      "max_tokens": 3000,
+      "reasoning": {
+        "effort": "low"
+      },
+      "provider": {
+        "order": [
+          "deepseek"
+        ],
+        "allow_fallbacks": false,
+        "require_parameters": true
+      }
+    },
+    "8000, low": {
+      "max_tokens": 8000,
+      "reasoning": {
+        "effort": "low"
+      },
+      "provider": {
+        "order": [
+          "deepseek"
+        ],
+        "allow_fallbacks": false,
+        "require_parameters": true
+      }
+    },
+    "4000, thinking budget 1024": {
+      "max_tokens": 4000,
+      "reasoning": {
+        "max_tokens": 1024
+      },
+      "provider": {
+        "order": [
+          "deepseek"
+        ],
+        "allow_fallbacks": false,
+        "require_parameters": true
+      }
+    },
+    "3000, thinking off": {
+      "max_tokens": 3000,
+      "reasoning": {
+        "enabled": false
+      },
+      "provider": {
+        "order": [
+          "deepseek"
+        ],
+        "allow_fallbacks": false,
+        "require_parameters": true
+      }
+    }
+  },
+  "repeats": 3,
+  "m2_timeout_s": 60.0,
+  "call_timeout_s": 180.0,
+  "commit": "d8e5a4de5c584a050eb2606c24b7aee9f45d1fcd",
+  "uncommitted_changes": true,
+  "python": "3.12.16",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "command": "python experiments/2026-12-29_m2_score_tokens/run.py"
+}

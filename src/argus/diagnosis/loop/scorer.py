@@ -9,6 +9,7 @@ import json
 import re
 
 from argus.diagnosis.core.models import DiagContext, Evidence, HypothesisSpec
+from argus.diagnosis.loop import named
 from argus.diagnosis.loop.fixes import KNOWN_ADDRESSES, address_var
 
 # `kubectl describe pods`: why the last container run ended, e.g. "Last State: Terminated / Reason: Error".
@@ -26,7 +27,9 @@ class RuleScorer:
         for hyp_id, hyp in hypotheses.items():
             if hyp.test != evidence.command:
                 continue  # this read wasn't run to test this hypothesis
-            verdict = _verdict(hyp, evidence.output, ctx)
+            verdict = named.verdict(hyp, evidence.output, evidence.ok)  # a fault rule's own read
+            if verdict is None:
+                verdict = _verdict(hyp, evidence.output, ctx)
             if verdict != "neutral":
                 verdicts[hyp_id] = verdict
         return verdicts

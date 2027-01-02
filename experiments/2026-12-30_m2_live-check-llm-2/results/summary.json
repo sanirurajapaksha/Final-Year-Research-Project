@@ -1,0 +1,82 @@
+{
+  "dev": {
+    "versions": {
+      "ach_rca +sweep +logs +judge-answer \u00b7 deepseek/deepseek-v4.1-flash-1214": {
+        "attempts": 1,
+        "problems": 1,
+        "complete": 1,
+        "diagnosis": {
+          "passes": 1,
+          "n": 1,
+          "rate": 1.0,
+          "ci": [
+            0.20654931437723745,
+            1.0
+          ]
+        },
+        "score": 1.0,
+        "dims": {
+          "D1": 1.0,
+          "D2": 1.0,
+          "D3": 1.0
+        },
+        "mitigation": {
+          "passes": 0,
+          "n": 1,
+          "rate": 0.0,
+          "ci": [
+            0.0,
+            0.7934506856227626
+          ]
+        },
+        "both": {
+          "passes": 0,
+          "n": 1,
+          "rate": 0.0,
+          "ci": [
+            0.0,
+            0.7934506856227626
+          ]
+        },
+        "kept_first": {
+          "passes": 1,
+          "n": 1,
+          "rate": 1.0,
+          "ci": [
+            0.20654931437723745,
+            1.0
+          ]
+        },
+        "locked_in": {
+          "passes": 0,
+          "n": 1,
+          "rate": 0.0,
+          "ci": [
+            0.0,
+            0.7934506856227626
+          ]
+        },
+        "revised_after_refute": {
+          "passes": 0,
+          "n": 0,
+          "rate": null,
+          "ci": null
+        },
+        "rival_reads": {
+          "passes": 2,
+          "n": 3,
+          "rate": 0.6666666666666666,
+          "ci": [
+            0.2076596008020477,
+            0.9385080552796037
+          ]
+        },
+        "reads": 3.0,
+        "elapsed_s": 13.3,
+        "tokens": 10034.0,
+        "two_causes": 0
+      }
+    },
+    "comparisons": []
+  }
+}

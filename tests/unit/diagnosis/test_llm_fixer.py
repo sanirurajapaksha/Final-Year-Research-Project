@@ -3,7 +3,13 @@
 from argus.contracts import GateDecision, SafetyVerdict
 from argus.diagnosis.core.models import Candidate, DiagContext, Evidence, HypothesisSpec
 from argus.diagnosis.demo import scenario_reads
-from argus.diagnosis.loop.llm_fixer import HUMAN_NOTE, FixAnswer, FixProposer
+from argus.diagnosis.loop.llm_fixer import (
+    COUNTEREXAMPLE_CHARS,
+    HUMAN_NOTE,
+    FixAnswer,
+    FixProposer,
+    rejected_line,
+)
 from argus.diagnosis.ports.fakes import FakeLLM, FakeReadExecutor
 from argus.diagnosis.ports.openrouter import strict_schema
 from argus.diagnosis.service import diagnose_report
@@ -106,6 +112,32 @@ def test_a_command_m3_blocked_is_never_proposed_again():
     first = llm.prompts[0][1]["rejected"]
     assert first == [f"{FIX}: blocked by M3 (violates PDB)"]  # the model is told before its first try
     assert "already blocked" in llm.prompts[1][1]["rejected"][-1]
+
+
+def test_an_m3_block_shows_the_model_its_counterexample_cleaned_and_cut_short():
+    counterexample = {
+        "I1 Deployment default/geo": {"replicas after": 1, "minimum": 2},
+        "note": "seen at 10.96.0.20 with password=" + "x" * 12,  # a secret and an address M3 might echo
+        "pods": ["geo-" + "a" * 40] * 30,  # long enough to need cutting
+    }
+    block = SafetyVerdict(
+        command=FIX, decision=GateDecision.BLOCK, reason="violates PDB", counterexample=counterexample
+    )
+    llm = FakeLLM({"fix": [answer(template="none")]})
+    propose(llm, blocked={FIX: block})
+
+    [line] = llm.prompts[0][1]["rejected"]
+    prefix = f"{FIX}: blocked by M3 (violates PDB); counterexample: "
+    assert line.startswith(prefix + "{")
+    assert '"replicas after": 1' in line and '"minimum": 2' in line  # the numbers that break the rule
+    assert "10.96.0.20" not in line and "x" * 12 not in line  # cleaned like any other text in a prompt
+    assert line.endswith("[truncated]")  # cut short, and the model is told so
+    assert len(line) <= len(prefix) + COUNTEREXAMPLE_CHARS + len(" [truncated]")
+
+
+def test_an_m3_block_without_a_counterexample_shows_only_its_reason():
+    block = SafetyVerdict(command=FIX, decision=GateDecision.BLOCK, reason="violates PDB")
+    assert rejected_line(FIX, block) == f"{FIX}: blocked by M3 (violates PDB)"
 
 
 def test_without_an_llm_the_rules_propose_and_no_lookup_runs():

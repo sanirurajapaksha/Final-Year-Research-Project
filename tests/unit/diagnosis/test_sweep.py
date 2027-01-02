@@ -1098,8 +1098,10 @@ def test_a_crash_gives_the_crashed_run_of_the_container_that_crashed_last():
     geo["status"]["containerStatuses"].insert(0, proxy)
     reads = cluster(pods=[geo], workloads=[deployment("geo", available=0)])
     run_sweep(reads, NS, NOW, logs=True)
+    # This cluster has no logs: the crashed run's read fails, so the run now of the same container follows.
     assert [c for c in reads.calls if c.startswith("kubectl logs")] == [
-        logs_of("geo-5c8f9d-x1", "geo", previous=True)
+        logs_of("geo-5c8f9d-x1", "geo", previous=True),
+        logs_of("geo-5c8f9d-x1", "geo"),
     ]
 
 

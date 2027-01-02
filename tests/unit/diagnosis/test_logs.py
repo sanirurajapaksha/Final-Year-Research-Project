@@ -90,6 +90,32 @@ def level(line: str) -> str | None:
         ('10.0.0.1 - - [14/Dec/2026:09:59:00 +0000] "GET / HTTP/1.1" 200 612', None),
         ("fail: Microsoft.AspNetCore.Server.Kestrel[13]", "error"),
         ("E, [2026-12-14T09:59:00.000000 #1] ERROR -- : SMTP send failed", "error"),
+        # info and below must name a specific failure: a generic word there is the app describing itself
+        (
+            '{"t":{"$date":"2026-12-14T09:59:00Z"},"s":"I","c":"NETWORK","msg":"Implicit TCP FastOpen'
+            ' unavailable. If TCP FastOpen is required, set tcpFastOpenServer"}',
+            None,
+        ),
+        ("2026-12-14T09:59:00.000+0000 I  NETWORK  [main] Implicit TCP FastOpen unavailable.", None),
+        ("2026-12-14T09:59:00.000+0000 D1 COMMAND  [conn1] could not find index, using a scan", None),
+        ("2026-12-14T09:59:00Z INF cmd/geo/main.go:30 > Cache unavailable, using defaults", None),
+        ('{"level":30,"msg":"could not find optional config, using defaults"}', None),
+        # ... a specific failure at info level still counts, and so does a generic one at warning level
+        ("2026-12-14T09:59:00.000+0000 I  ACCESS   [conn3] SASL authentication failed for admin", "error"),
+        ("2026-12-14T09:59:00.000+0000 E  STORAGE  [initandlisten] WiredTiger write stalled", "error"),
+        ("2026-12-14T09:59:00Z WRN geo service unavailable, retrying", "error"),
+        ('{"level":40,"msg":"could not reach the cache"}', "error"),
+        ("could not reach mongodb-geo:27017", "error"),  # no level: as before
+        # a stack frame is never an error, even when a function in it is called Panic or fatal
+        ("github.com/rs/zerolog.(*Logger).Panic.func1({0xc0001a2000, 0x1f})", None),
+        ("\tgithub.com/rs/zerolog.(*Logger).Panic.func1(...)", None),
+        ("main.main()", None),
+        ("\t/go/src/hotel/cmd/geo/main.go:42 +0x1d", None),
+        ("\tat com.example.Store.fatal(Store.java:10)", None),
+        ('  File "/app/panic_handler.py", line 3, in fatal_exit', None),
+        # ... but a message that only mentions a call is not a frame
+        ("store.Save(order) cannot write (disk full)", "error"),
+        ("db.Query(ctx) failed: not authorized on geo-db", "error"),
         # words that look like a level or a failure but aren't
         ("water level: 5 and rising", None),
         ("non-fatal: cache miss", None),
@@ -98,6 +124,26 @@ def level(line: str) -> str | None:
 )
 def test_an_error_line_is_known_by_its_level_or_by_the_failure_it_names(line, expected):
     assert level(line) == expected
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"msg": ' + "[" * 100_000 + "]" * 100_000 + "}",  # json.loads: RecursionError, not ValueError
+        '{"error": ' + "[" * 100_000,  # the same, unclosed, with "error" where a level word could be read
+        '{"level": "\u00b2", "error": "x"}',  # a digit to str.isdigit, but not to int
+        '{"level": "' + "9" * 5000 + '", "msg": "ok"}',  # more digits than int reads
+    ],
+    ids=["deep", "deep-unclosed", "superscript-level", "huge-level"],
+)
+def test_a_line_that_cannot_be_read_costs_only_itself(line):
+    errors = error_lines(f"{at(10)}{line}\n{at(5)}ERR geo: connection refused", NOW)
+    assert [e.text for e in errors if "geo" in e.text] == ["ERR geo: connection refused"]
+    assert len(errors) <= 2  # the odd line gives at most its own error, never a crash
+
+
+def test_a_json_line_nested_too_deep_to_read_is_no_error():
+    assert error_line(at(10) + '{"error": ' + "[" * 100_000, NOW) is None
 
 
 def test_the_line_kept_is_the_message_without_the_apps_own_time():
@@ -337,3 +383,93 @@ def test_among_workloads_the_one_whose_shown_errors_started_first_comes_first():
         outputs, [pod("api-1", "api", containers=("api",)), pod("zeta-1", "zeta", containers=("zeta",))]
     )
     assert [f.component for f in made] == ["zeta", "api"]
+
+
+# ---------- logs that are gone ----------
+
+# What the kubelet sent live in place of a crashed run's logs (revoke_auth_mongodb-1, 30 Dec).
+GONE = "unable to retrieve container logs for containerd://" + "e2d1b33037" * 6
+FTL = "FTL cmd/geo/db.go:39 > not authorized on geo-db to execute command"
+SYMLINK = (
+    'failed to try resolving symlinks in path "/var/log/pods/hotel_geo-1_ab12/geo/0.log": '
+    "lstat /var/log/pods/hotel_geo-1_ab12/geo/0.log: no such file or directory"
+)
+
+
+def previous(name: str, container: str) -> str:
+    return PREVIOUS.format(pod=name, ns="hotel", container=container, tail=LOG_TAIL)
+
+
+def crashing(containers: tuple[str, ...] = ("geo",)) -> _Pod:
+    return pod(problem="CrashLoopBackOff", restarted="geo", restart_s=20, containers=containers)
+
+
+def gone_run(outputs: dict[str, str]) -> tuple[list[Finding], SweepReport]:
+    report = SweepReport("hotel", NOW)
+    found = [Finding("geo", "CrashLoopBackOff", "crashing now", True, 0)]
+    return log_findings(FakeReadExecutor(outputs), "hotel", [crashing()], found, report), report
+
+
+def test_a_crashed_run_whose_logs_are_gone_gives_way_to_the_run_now():
+    outputs = {previous("geo-1", "geo"): GONE + "\n", current("geo-1", "geo"): f"{at(5)}{FTL}\n"}
+    lines, report = gone_run(outputs)
+    assert [(f.signal, f.now, f.text) for f in lines] == [
+        ("log_fatal", True, f"fatal error in its logs now: {FTL} (x1, last 5s ago)")
+    ]
+    assert [(r["command"], r["ok"]) for r in report.reads] == [
+        (previous("geo-1", "geo"), False),
+        (current("geo-1", "geo"), True),
+    ]
+    assert report.reads[0]["note"].startswith("no logs: unable to retrieve container logs for containerd://")
+    assert "geo" in report.logs_read
+
+
+def test_a_crashed_run_whose_read_fails_gives_way_to_the_run_now_too():
+    lines, report = gone_run({current("geo-1", "geo"): f"{at(5)}{FTL}\n"})
+    assert [f.signal for f in lines] == ["log_fatal"]
+    assert [r["command"] for r in report.reads] == [previous("geo-1", "geo"), current("geo-1", "geo")]
+
+
+def test_when_the_run_now_has_no_logs_either_the_workload_has_no_log_line():
+    lines, report = gone_run({previous("geo-1", "geo"): GONE + "\n"})  # the read of the run now fails
+    assert lines == []
+    assert [r["ok"] for r in report.reads] == [False, False]
+    assert "geo" not in report.logs_read
+
+
+def test_a_crashed_run_with_logs_needs_no_other_read():
+    reads = FakeReadExecutor({previous("geo-1", "geo"): f"{at(25)}{FTL}\n"})
+    log_findings(reads, "hotel", [crashing()], [], SweepReport("hotel", NOW))
+    assert reads.calls == [previous("geo-1", "geo")]
+
+
+def test_only_a_crashed_runs_read_carries_the_run_now_of_the_container_that_crashed():
+    [read] = plan([crashing(containers=("proxy", "geo"))], {"geo": 0}, "hotel")
+    assert read.instead == current("geo-1", "geo") and is_read_only(read.instead)
+    [running] = plan([pod()], {}, "hotel")
+    assert running.instead == ""
+
+
+@pytest.mark.parametrize("notice", [GONE, f"{at(1)}{GONE}", SYMLINK], ids=["gone", "with-time", "symlink"])
+def test_the_kubelets_answer_in_place_of_logs_is_no_error_and_no_logs(notice):
+    report = SweepReport("hotel", NOW)
+    command = current("geo-1", "geo")
+    reads = FakeReadExecutor({command: notice + "\n"})
+    assert log_findings(reads, "hotel", [pod()], [], report) == []
+    assert reads.calls == [command]  # a run that did not crash has no other run to read
+    assert (report.reads[0]["ok"], report.reads[0]["note"][:9]) == (False, "no logs: ")
+    assert "geo" not in report.logs_read
+
+
+def test_a_notice_among_real_lines_is_dropped_and_the_lines_are_kept():
+    report = SweepReport("hotel", NOW)
+    output = f"{GONE}\n{at(300)}ERR query failed\n"
+    [line] = log_findings(FakeReadExecutor({current("geo-1", "geo"): output}), "hotel", [pod()], [], report)
+    assert line.text == "past only: error in its logs: ERR query failed (x1, last 5m ago)"
+    assert (report.reads[0]["ok"], report.reads[0]["note"]) == (True, "")
+
+
+def test_an_app_line_that_only_uses_the_same_words_is_still_an_error():
+    output = f"{at(10)}ERR sidecar: unable to retrieve container logs for containerd://abc123\n"
+    [line] = findings({current("geo-1", "geo"): output}, [pod()])
+    assert "unable to retrieve container logs" in line.text

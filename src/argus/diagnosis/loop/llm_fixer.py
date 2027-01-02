@@ -41,6 +41,7 @@ from argus.diagnosis.loop.fixes import (
 from argus.diagnosis.loop.generator import SERVICE_NAME
 from argus.diagnosis.ports.base import LLMClient, LLMUnavailable, ReadExecutor, guarded_run
 from argus.diagnosis.ports.fakes import NoLLM, NullReadExecutor
+from argus.diagnosis.prompts import clean
 
 ENV_VAR = re.compile(r"[A-Z][A-Z0-9_]*")
 SAFE_VALUE = re.compile(r"[A-Za-z0-9._:/-]{1,200}")  # no quotes, spaces or shell characters
@@ -63,6 +64,11 @@ HUMAN_LAYERS = {"code"}
 HUMAN_NOTE = (
     "human_pr_required: the diagnosed fault is in the service's own code, which no kubectl command "
     "can fix safely, so M2 proposes no write."
+)
+# Why a person gets a stopgap restart, when the fixer said nothing else (service.py, tentative fixes).
+STOPGAP_NOTE = (
+    "M2 has no fix for this fault, so a person gets a restart of {component} as a stopgap only: "
+    "it does not fix the cause."
 )
 SIZE = re.compile(r"(\d+)(Ki|Mi|Gi|Ti)")
 
@@ -88,6 +94,19 @@ class FixOutcome:
     for_human: ProposedAction | None = None
 
 
+COUNTEREXAMPLE_CHARS = 500  # one block's counterexample in the fix prompt, so it can't crowd out the rest
+
+
+def rejected_line(command: str, verdict: SafetyVerdict) -> str:
+    """A command M3 blocked, as the fix prompt's <rejected> lists it: M3's reason and, when M3 gives one,
+    its counterexample (the values that show how the rule breaks), cleaned and cut short (D-19)."""
+    line = f"{command}: blocked by M3 ({verdict.reason})"
+    if verdict.counterexample:
+        shown = clean(json.dumps(verdict.counterexample, sort_keys=True), COUNTEREXAMPLE_CHARS)
+        line += f"; counterexample: {shown}"
+    return line
+
+
 def blocked_note(verdict: SafetyVerdict) -> str:
     """Why the fix was dropped: M3's reason and counterexample, and that no other write follows."""
     line = f"M3 blocked the fix `{verdict.command}`: {verdict.reason}"
@@ -110,8 +129,10 @@ class FixProposer:
         ctx: DiagContext,
         evidence: list[Evidence],
         blocked: dict[str, SafetyVerdict],
+        confirmed: bool = True,
     ) -> FixOutcome:
-        outcome = self._propose(top, ctx, evidence, blocked)
+        """`confirmed` is False for a tentative fix: the prompt then says the diagnosis is a best guess."""
+        outcome = self._propose(top, ctx, evidence, blocked, confirmed)
         if outcome.action is None and outcome.for_human is None:
             # Still a command, so the flow runs on: a restart that clears the bad state, labelled as a
             # stopgap for a person (unless M3 blocked it, or the component is not a deployment name).
@@ -120,7 +141,7 @@ class FixProposer:
                 outcome.for_human = stopgap
         return outcome
 
-    def _propose(self, top, ctx, evidence, blocked) -> FixOutcome:
+    def _propose(self, top, ctx, evidence, blocked, confirmed) -> FixOutcome:
         repair = ctx.repairs.get(top.component)
         if repair is not None:
             # The sweep built a fix from the cluster's own values: the LLM chooses it, another template or
@@ -130,7 +151,7 @@ class FixProposer:
                     "sweep-fix",
                     *(t for t, (layers, _, _) in TEMPLATES.items() if top.layer in layers),
                 ]
-                outcome = self._ask(top, ctx, evidence, blocked, allowed, repair)
+                outcome = self._ask(top, ctx, evidence, blocked, confirmed, allowed, repair)
                 if outcome is not None:
                     return outcome
             return self._swept(top, ctx, repair, blocked)
@@ -143,7 +164,7 @@ class FixProposer:
             return scale
         allowed = [t for t, (layers, _, _) in TEMPLATES.items() if top.layer in layers]
         if allowed and not isinstance(self.llm, NoLLM):
-            outcome = self._ask(top, ctx, evidence, blocked, allowed)
+            outcome = self._ask(top, ctx, evidence, blocked, confirmed, allowed)
             if outcome is not None:
                 return outcome
         return self._rules(top, ctx, blocked)
@@ -179,7 +200,9 @@ class FixProposer:
 
     # ---------- the LLM path ----------
 
-    def _ask(self, top, ctx, evidence, blocked, allowed, repair: Repair | None = None) -> FixOutcome | None:
+    def _ask(
+        self, top, ctx, evidence, blocked, confirmed, allowed, repair: Repair | None = None
+    ) -> FixOutcome | None:
         lookups = self._lookups(top, ctx)
         seen = [e for e in [*evidence, *lookups] if e.ok]
         # Names may come from the logs (the env var an error names); values only from what a read showed:
@@ -190,13 +213,14 @@ class FixProposer:
         # usually the only place that says which Service an address must point at.
         signals = {"id": "S1", "command": "M1 anomaly signals", "output": "\n".join(ctx.symptoms)}
         shown = [*({"id": e.id, "command": e.command, "output": e.output} for e in seen), signals]
-        rejected = [f"{cmd}: blocked by M3 ({v.reason})" for cmd, v in blocked.items()]
+        rejected = [rejected_line(cmd, v) for cmd, v in blocked.items()]
+        status = "confirmed by the reads" if confirmed else "NOT confirmed by the reads, a best guess"
         for _ in range(1 + self.max_revisions):
             try:
                 answer = self.llm.structured(
                     "fix",
                     FixAnswer,
-                    diagnosis=f"{top.label()} (confirmed by the reads; expected: {top.expected})",
+                    diagnosis=f"{top.label()} ({status}; expected: {top.expected})",
                     evidence=shown,
                     templates=[_template(t, repair) for t in allowed],
                     rejected=list(rejected),

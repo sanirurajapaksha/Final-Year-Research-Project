@@ -22,7 +22,7 @@ from argus.diagnosis.core.models import DiagContext, Evidence, HypothesisSpec
 from argus.diagnosis.loop.answer import AnswerWriter
 from argus.diagnosis.loop.context_adapter import adapt
 from argus.diagnosis.loop.controller import Controller, LoopResult
-from argus.diagnosis.loop.llm_fixer import FixProposer
+from argus.diagnosis.loop.llm_fixer import STOPGAP_NOTE, FixProposer
 from argus.diagnosis.loop.report import ReportWriter, top_verdicts
 from argus.diagnosis.loop.scorer import RuleScorer
 from argus.diagnosis.loop.second_look import second_look
@@ -161,7 +161,7 @@ def to_result(
                 # Unless tentative fixes are on: then the same fix a confirmation would give goes to M3,
                 # labelled, so the safety layer and M4 still run. M3 checks it exactly like any other.
                 # A guess the reads nearly ruled out still gets its fix, labelled low confidence.
-                outcome = fixer.propose(top, ctx, result.evidence, blocked)
+                outcome = fixer.propose(top, ctx, result.evidence, blocked, confirmed=False)
                 lookups = outcome.lookups
                 hypotheses[0].evidence.extend(_evidence_lines(top.id, lookups))
                 candidate = outcome.action or _unblocked(outcome.for_human, blocked)
@@ -190,10 +190,7 @@ def to_result(
                 expand = _unblocked(outcome.for_human, blocked)
                 if expand is not None:
                     actions.append(_labelled_for_human(expand))
-                    note += (
-                        " Tentative fixes are on, so M2 also sends this command to M3 for checking;"
-                        " a person still decides."
-                    )
+                    note = _sent_anyway(note, top.component)
                 else:
                     reason = blocked[outcome.for_human.command].reason
                     note += f" M3 blocked this command when checked ({reason})."
@@ -268,6 +265,14 @@ def _labelled_tentative(action: ProposedAction, probability: float, strong: bool
     how = "unconfirmed" if strong else "low confidence"
     label = f"TENTATIVE ({how}, {probability:.0%}): "
     return action.model_copy(update={"rationale": label + action.rationale})
+
+
+def _sent_anyway(note: str, component: str) -> str:
+    """Why a person gets the command (a stopgap restart, when the fixer gave no reason), then that
+    tentative fixes send it to M3 all the same: the second sentence never stands alone."""
+    reason = note.strip() or STOPGAP_NOTE.format(component=component)
+    sent = "Tentative fixes are on, so M2 also sends this command to M3 for checking; a person still decides."
+    return f"{reason} {sent}"
 
 
 def _labelled_for_human(action: ProposedAction) -> ProposedAction:
