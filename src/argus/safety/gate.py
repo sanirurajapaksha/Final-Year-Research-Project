@@ -6,6 +6,9 @@ Argus's types and settings.
 
 Callers to keep working: M4's execution handler, M4's integration tests and the SREGym agent.
 
+SafetyVerdict has no field for "ask a human" (verify.py), so Argus sees a BLOCK whose reason starts with
+"needs a human:". The command stays blocked either way.
+
 Between commands one cluster copy stays running (_verifier) and is brought up to date with each new
 snapshot, because starting one takes seconds. It stops when the program ends.
 
@@ -24,7 +27,7 @@ from argus.config import Settings, load_settings
 from argus.contracts import GateDecision, ProposedAction, SafetyVerdict
 from argus.safety.effects.cluster_copy import CopyError, context_namespace, read_snapshot, real_kubectl
 from argus.safety.rules import Rules, RulesError, load_rules
-from argus.safety.verify import DEFAULT_WORK_DIR, Verifier
+from argus.safety.verify import DEFAULT_WORK_DIR, NOT_WORKING, Verifier
 
 # Sometimes we could remove this adopter and call to verify directly. To be decided later
 
@@ -49,7 +52,7 @@ def check(
     try:
         rules = load_rules(os.environ.get("ARGUS_M3_RULES", ""))
     except RulesError as error:
-        return _block(action.command, f"the rules file: {error}")
+        return _block(action.command, f"{NOT_WORKING}the rules file: {error}")
 
     timings: dict[str, float] = {}
     if snapshot is None and settings.kube_context:
@@ -59,7 +62,7 @@ def check(
                 snapshot = read_snapshot(settings.kube_context, run)
                 snapshot["namespace"] = context_namespace(settings.kube_context, run)
         except (CopyError, OSError, subprocess.SubprocessError) as error:
-            return _block(action.command, f"could not read the cluster snapshot: {error}")
+            return _block(action.command, f"{NOT_WORKING}could not read the cluster snapshot: {error}")
 
     if snapshot is None:
         return _block(action.command, "no cluster snapshot: pass one, or set ARGUS_KUBE_CONTEXT")

@@ -5,12 +5,14 @@ any OS. The facts step and Z3 in the sandboxed worker are real. The real copy is
 test_cluster_copy.py and test_effects.py (Linux only).
 """
 
+import copy
+
 import pytest
 
 from argus.safety import verify as verify_module
 from argus.safety.command.kubectl_ast import ParseError
 from argus.safety.effects.cluster_copy import CopyError
-from argus.safety.effects.effects import CannotTell
+from argus.safety.effects.effects import CannotTell, WrongCommand
 from argus.safety.effects.user_rules import UserRuleBroken
 from argus.safety.rules import Rules, read_rules
 from argus.safety.solver.sandbox import SandboxOutcome
@@ -65,6 +67,7 @@ class FakeCopy:
     def __init__(self, bin_dir, work_dir, namespace="default"):
         self.namespace = namespace
         self.incomplete_kinds = set()
+        self.unread_kinds = set()
         self.started = 0
         self.stopped = False
         self.running = True
@@ -254,18 +257,22 @@ def test_a_command_that_changes_nothing_is_approved_with_the_note(fake_copy, mon
 
 
 @pytest.mark.parametrize(
-    ("error", "reason_part"),
+    ("error", "reason_part", "needs_human"),
     [
-        (ParseError("unknown flag: --replica"), "kubectl would not accept it"),
-        (CannotTell("kubectl exec: its change happens inside a container"), "can't tell what it changes"),
+        (ParseError("unknown flag: --replica"), "kubectl would not accept it", False),
+        (WrongCommand("kubectl exec: its change happens inside a container"), "can't tell what", False),
+        (CannotTell("a webhook: the copy can't hold it"), "needs a human: can't tell what it changes", True),
     ],
 )
-def test_effects_it_cannot_work_out_block_at_the_effects_step(fake_copy, monkeypatch, error, reason_part):
+def test_effects_it_cannot_work_out_block_at_the_effects_step(
+    fake_copy, monkeypatch, error, reason_part, needs_human
+):
     monkeypatch.setattr(verify_module, "effects", effects_raising(error))
     verdict = verify(SCALE, EMPTY, copy_bin="/bin-dir")
     assert verdict.decision == "BLOCK"
     assert verdict.stage == "effects"
     assert reason_part in verdict.reason
+    assert verdict.needs_human is needs_human
     assert verdict.z3_result is None
 
 
@@ -274,7 +281,8 @@ def test_a_copy_failure_blocks_and_the_next_command_gets_a_fresh_copy(fake_copy,
     verifier = Verifier(EMPTY, "/bin-dir")
     verdict = verifier.check(SCALE)
     assert verdict.decision == "BLOCK"
-    assert "the cluster copy failed: CopyError" in verdict.reason
+    assert verdict.reason.startswith("M3 isn't working: the cluster copy failed: CopyError")
+    assert verdict.needs_human is False  # there is nothing to show a person
     assert fake_copy.made[0].stopped is True
     assert verifier.copy is None
 
@@ -296,6 +304,7 @@ def test_facts_it_cannot_read_block_at_the_facts_step(fake_copy, monkeypatch):
     assert verdict.decision == "BLOCK"
     assert verdict.stage == "facts"
     assert "could not read the facts" in verdict.reason
+    assert verdict.needs_human is True
     assert verdict.z3_result is None
     assert verdict.effects == replicas_change(3)
 
@@ -337,6 +346,67 @@ def test_a_solver_timeout_blocks_fail_closed(fake_copy, monkeypatch):
     assert verdict.z3_result is None
     assert "timeout" in verdict.reason
     assert "fail-closed" in verdict.reason
+    assert verdict.needs_human is True
+    assert verdict.effects == replicas_change(3)  # what the person gets to see
+
+
+def crashing_geo_app(pods=1):
+    """geo_app with `pods` ready pods. The first restarted 4 times, and its runs last a few seconds."""
+    app = geo_app()
+    deployment, replica_set, pod = app["objects"]
+    deployment["spec"]["replicas"] = pods
+    for number in range(1, pods):
+        other = copy.deepcopy(pod)
+        other["metadata"]["name"] = "geo-1-" + str(number)
+        app["objects"].append(other)
+    last = {"startedAt": "2027-01-02T09:59:00Z", "finishedAt": "2027-01-02T09:59:04Z"}
+    container = {"restartCount": 4, "state": {"running": {"startedAt": "2027-01-02T09:59:45Z"}}}
+    container["lastState"] = {"terminated": last}
+    pod["status"]["containerStatuses"] = [container]
+    app["taken_at"] = "2027-01-02T10:00:00Z"
+    return app
+
+
+@pytest.mark.parametrize(
+    ("pods", "deleted", "decision", "needs_human"),
+    [
+        (1, "geo-1-a", "BLOCK", True),  # up: it is the only ready pod; down: nothing to lose
+        (2, "geo-1-1", "BLOCK", True),  # the healthy pod goes: is the other one up?
+        (3, "geo-1-1", "APPROVE", False),  # a healthy pod stays in both cases
+    ],
+)
+def test_a_human_is_asked_when_it_depends_on_a_pod_that_may_be_crashing(
+    fake_copy, monkeypatch, pods, deleted, decision, needs_human
+):
+    monkeypatch.setattr(
+        verify_module, "effects", effects_returning([{"object": "Pod hr/" + deleted, "action": "deleted"}])
+    )
+    verdict = verify("kubectl delete pod " + deleted + " -n hr", crashing_geo_app(pods), copy_bin="/bin-dir")
+    assert (verdict.decision, verdict.needs_human) == (decision, needs_human)
+    assert ("Pod hr/geo-1-a" in verdict.reason) is needs_human
+
+
+def test_a_command_that_is_unsafe_either_way_is_blocked_without_asking(fake_copy, monkeypatch):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(0)))
+    verdict = verify(SCALE, crashing_geo_app(), copy_bin="/bin-dir")
+    assert (verdict.decision, verdict.needs_human) == ("BLOCK", False)
+    assert "I1 Deployment hr/geo" in verdict.violated_invariants
+
+
+@pytest.mark.parametrize(
+    ("z3_result", "needs_human"), [("sat", False), ("unsat", False), ("unknown", True), (None, True)]
+)
+def test_a_human_is_asked_only_when_z3_has_no_answer(fake_copy, monkeypatch, z3_result, needs_human):
+    monkeypatch.setattr(verify_module, "effects", effects_returning(replicas_change(3)))
+
+    def answer(request, timeout_s, memory_mb):
+        return SandboxOutcome({"z3_result": z3_result, "violated_invariants": ["I1 a"]})
+
+    monkeypatch.setattr(verify_module.sandbox, "run", answer)
+    verdict = verify("kubectl scale deployment geo --replicas=3 -n hr", geo_app(), copy_bin="/bin-dir")
+    assert verdict.needs_human is needs_human
+    assert verdict.reason.startswith("needs a human: ") is needs_human
+    assert verdict.decision == ("APPROVE" if z3_result == "unsat" else "BLOCK")
 
 
 @pytest.mark.parametrize(
@@ -404,7 +474,7 @@ def test_kinds_the_snapshot_could_not_read_are_marked_incomplete():
         "v1 Pod": ("pods", True),
     }
     mark_unread_kinds(copy, ["deployments.apps", "secrets"])
-    assert copy.incomplete_kinds == {"Deployment", "Secret"}
+    assert copy.incomplete_kinds == copy.unread_kinds == {"Deployment", "Secret"}
 
 
 def test_kinds_m3_never_copies_are_incomplete_too(fake_copy, monkeypatch):

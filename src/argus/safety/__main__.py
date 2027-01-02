@@ -9,8 +9,9 @@ also writes the snapshot it read, with the context's namespace, so the same test
 The copy's binaries (kube-apiserver and etcd) are in --copy-bin, or in ARGUS_M3_COPY_BIN.
 The rules file (rules.py) is --rules, or ARGUS_M3_RULES; every rule in use is printed first.
 
-One command: exit code 0 for APPROVE, 1 for BLOCK. No command: type one command per line; an empty
-line or Ctrl-D ends. Exit code 2: no snapshot, a wrong rules file, or the copy could not start.
+One command: exit code 0 for APPROVE, 1 for BLOCK (also when a human has to decide). No command: type
+one command per line; an empty line or Ctrl-D ends. Exit code 2: no snapshot, a wrong rules file, or
+the copy could not start.
 The copy's start-up times and every object it could not load are printed first, to stderr.
 """
 
@@ -151,7 +152,10 @@ def show(verdict, args: argparse.Namespace) -> None:
         print(verdict.model_dump_json(indent=2))
         return
     z3_result = verdict.z3_result or "not reached"
-    print(verdict.decision + "  (Z3: " + z3_result + ", decided at: " + verdict.stage + ")")
+    decision = verdict.decision
+    if verdict.needs_human:
+        decision = "ASK A HUMAN (blocked until a person allows it)"
+    print(decision + "  (Z3: " + z3_result + ", decided at: " + verdict.stage + ")")
     print("  why: " + verdict.reason)
     if verdict.effects:
         print("  what it changes:")
@@ -185,7 +189,8 @@ def show_setup(verifier) -> None:
     if verifier.copy.incomplete_kinds:
         kinds = ", ".join(sorted(verifier.copy.incomplete_kinds))
         print(
-            "  kinds the copy doesn't hold completely (a 'not found' there blocks): " + kinds, file=sys.stderr
+            "  kinds the copy doesn't hold completely (a search there goes to a human): " + kinds,
+            file=sys.stderr,
         )
 
 

@@ -71,7 +71,12 @@ REAL_RUN_TIMEOUT_S = 20
 
 
 class CannotTell(Exception):
-    """The copy can't tell what the command would change. M3 blocks the command (fail-closed)."""
+    """The copy can't tell what the command would change. M3 blocks the command and asks a human."""
+
+
+class WrongCommand(CannotTell):
+    """No check can help: kubectl itself refuses the command, or its change is typed in later or happens
+    inside a container. M3 blocks it without asking a human; the agent has to send another command."""
 
 
 def effects(copy, state, command, missing=None):
@@ -88,7 +93,7 @@ def effects(copy, state, command, missing=None):
     words = prefilter.tokenize(command)[1:]
     flags = COMMANDS[path]["flags"]
     if path in CANNOT_CHECK:
-        raise CannotTell("kubectl " + path + ": its change is typed in later or happens inside a container")
+        raise WrongCommand("kubectl " + path + ": its change is typed in later or happens inside a container")
     if path == "cp":
         return copy_files(ast)
     if "dry-run" not in flags and path not in CHANGES_WITHOUT_DRY_RUN:
@@ -97,11 +102,11 @@ def effects(copy, state, command, missing=None):
     found = None
     note = ""
     if path == "delete":
-        found = delete_dry_run(copy, state, ast, words)
+        found = delete_dry_run(copy, state, ast, words, missing or {})
     elif "dry-run" in flags and "output" in flags:
-        found = dry_run(copy, state, words)
+        found = dry_run(copy, state, words, missing or {})
     if found is None:
-        found, note = real_run(copy, state, words)
+        found, note = real_run(copy, state, words, missing or {})
     orphan = ast.flags.get("cascade") in ["orphan", "false"]
     everything = dict(state)
     everything.update(missing or {})
@@ -138,11 +143,11 @@ def check_deletions(copy, found, state):
 def copy_files(ast):
     """kubectl cp SOURCE DESTINATION, where a file in a pod is written pod:path."""
     if len(ast.args) == 2 and ":" in ast.args[1]:
-        raise CannotTell("kubectl cp into a pod changes files inside a container")
+        raise WrongCommand("kubectl cp into a pod changes files inside a container")
     return [], "kubectl cp out of a pod only reads files"
 
 
-def dry_run(copy, state, words):
+def dry_run(copy, state, words, missing):
     """Server dry-run: compare each object kubectl returns with the copy's version.
 
     Returns None if the dry-run failed or showed no change. Then the real run decides: some
@@ -153,6 +158,7 @@ def dry_run(copy, state, words):
     if proc.returncode != 0:
         return None
     check_searches(copy, proc.stderr)
+    check_missing(copy, proc.stderr, missing)
     check_refusals(copy, proc)
     found = []
     for obj in json_objects(proc.stdout):
@@ -168,7 +174,7 @@ def dry_run(copy, state, words):
     return found
 
 
-def delete_dry_run(copy, state, ast, words):
+def delete_dry_run(copy, state, ast, words, missing):
     """delete with server dry-run: -o name lists what it would delete, as kind.group/name.
 
     Returns None if the dry-run failed or a name doesn't match exactly one object (the same name
@@ -180,6 +186,7 @@ def delete_dry_run(copy, state, ast, words):
     if proc.returncode != 0:
         return None
     check_searches(copy, proc.stderr)
+    check_missing(copy, proc.stderr, missing)
     check_refusals(copy, proc)
     namespace = ast.flags.get("namespace")
     if ast.flags.get("all-namespaces") == "true":
@@ -213,7 +220,7 @@ def find_key(state, name, namespace):
     return keys[0]
 
 
-def real_run(copy, state, words):
+def real_run(copy, state, words, missing):
     """Run the command for real on the copy, compare the copy's whole state, then put it back.
     Returns (effects, note)."""
     try:
@@ -230,6 +237,7 @@ def real_run(copy, state, words):
         restore(copy, state, after)
     check_answer(log)
     check_searches(copy, log)
+    check_missing(copy, log, missing)
     if proc is None and copy.user_rules:
         check_unexplained_refusals(log)
     if proc is not None:
@@ -257,28 +265,38 @@ def check_searches(copy, log):
             raise CannotTell("the copy doesn't hold every " + kind + ", so a search may miss some")
 
 
+def check_missing(copy, log, missing):
+    """The copy answered "not found" for an object that is on the real cluster (`missing`: the copy can't
+    hold it, e.g. a webhook), so CannotTell. The reason names the object, for the person who decides."""
+    for status, _method, url in refused_requests(log):
+        for key in missing:
+            kind, name = key.split(" ", 1)
+            if status == 404 and kind == kind_of(copy, url) and name.endswith("/" + url_parts(url)[2]):
+                raise CannotTell(key + " is on the cluster, but the copy can't hold it")
+
+
 def check_refusals(copy, proc):
     """Decide whether what the copy refused, the real cluster would refuse too. Returns a note.
 
     kubectl's -v=6 log gives each request's HTTP status, whatever kubectl prints. A refusal
     counts as "no change" only when the real cluster would refuse in the same way:
-    - 404 Not Found, on a kind the copy holds completely;
+    - 404 Not Found, on a kind M3 could read (check_missing has stopped objects only the copy lacks);
     - 409 Conflict on a create (the object already exists; on a replace or patch it can mean the
       copy's version numbers differ from the real cluster's);
     - 422 Unprocessable Entity (the object is invalid).
     Anything else may be the copy's own doing (403 Forbidden, a client-side error), so CannotTell.
-    A 404 on a kind the copy doesn't hold completely proves nothing, even if kubectl succeeded.
+    A 404 on a kind M3 couldn't read proves nothing, even if kubectl succeeded.
     """
     refused = refused_requests(proc.stderr)
     for status, _method, url in refused:
         kind = kind_of(copy, url)
-        if status == 404 and kind in copy.incomplete_kinds:
-            raise CannotTell("the copy doesn't hold every " + kind + ", so 'not found' proves nothing")
+        if status == 404 and kind in copy.unread_kinds:
+            raise CannotTell("M3 couldn't read every " + kind + ", so 'not found' proves nothing")
     if proc.returncode == 0:
         return ""
     message = last_line(proc.stderr)
     if not refused:
-        raise CannotTell("kubectl refused it before asking the API server: " + message)
+        raise WrongCommand("kubectl refused it before asking the API server: " + message)
     for status, method, url in refused:
         same_on_real_cluster = False
         if status == 404 and kind_of(copy, url) is not None:

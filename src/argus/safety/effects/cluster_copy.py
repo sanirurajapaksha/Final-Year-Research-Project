@@ -163,7 +163,8 @@ def read_snapshot(context, run):
     `--context`, so nothing is written and no other cluster is reached.
 
     Returns {"objects": [...], "read": [resource types], "unread": {resource type: error},
-    "served_by_pods": [resource types]}. Objects are kept as read, status included.
+    "served_by_pods": [resource types], "taken_at": the time in UTC}.
+    Objects are kept as read, status included.
     Resource types of an aggregated API (served by a pod, e.g. metrics) are not read.
     """
     code, out, err = run(["--context", context, "api-resources", "--verbs=list", "-o", "name"])
@@ -180,6 +181,7 @@ def read_snapshot(context, run):
             aggregated_groups.append(item["spec"]["group"])
 
     snapshot = {"objects": [], "read": [], "unread": {}, "served_by_pods": []}
+    snapshot["taken_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # as Kubernetes writes times
     to_read = []
     for resource in resources:
         if resource in NOISE or resource == "secrets":
@@ -325,8 +327,10 @@ class ClusterCopy:
         self.processes = []
         # "apiVersion Kind" -> (resource name, namespaced), read from the copy's own API list.
         self.api_paths = {}
-        # Kinds the copy doesn't hold completely: a "not found" there proves nothing.
+        # Kinds the copy doesn't hold completely: a search there may miss some.
         self.incomplete_kinds = set()
+        # The part of them that M3 couldn't read on the real cluster, so it doesn't know what is there.
+        self.unread_kinds = set()
         # True once the user's own rules are on the copy (user_rules.add_user_rules).
         self.user_rules = False
         # The copy serves a certificate it made itself, on 127.0.0.1, to this process only.

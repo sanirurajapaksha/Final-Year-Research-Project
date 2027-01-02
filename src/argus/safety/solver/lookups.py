@@ -8,6 +8,7 @@ A helper returns None when M3 can't tell.
 
 import copy
 import math
+from datetime import datetime, timedelta
 
 from argus.safety.effects.cluster_copy import key_of
 from argus.safety.effects.effects import MISSING
@@ -21,6 +22,11 @@ FINISHED = ["Succeeded", "Failed"]
 # Kubernetes' defaults for a Deployment's rolling update (Deployment docs).
 DEFAULT_MAX_UNAVAILABLE = "25%"
 DEFAULT_MAX_SURGE = "25%"
+
+# A pod may be crashing again and again if a container restarted more often than this (the same number as
+# M1's filter), and both its last run and its current one are shorter than this.
+NORMAL_RESTARTS = 3
+SHORT_RUN = timedelta(minutes=1)
 
 # Pod template fields that decide on which nodes a DaemonSet's pods run.
 PLACEMENT = ["nodeSelector", "affinity", "tolerations", "nodeName"]
@@ -75,6 +81,38 @@ def is_ready(pod):
         if condition.get("type") == "Ready":
             return condition.get("status") == "True"
     return False
+
+
+def may_be_crashing(pod, taken_at):
+    """One look can't tell whether this pod is up: it restarted many times, its last run was short and its
+    current one just began. A pod that crashes every few seconds looks the same as one that has just
+    recovered. `taken_at` is the snapshot's time; without it, False."""
+    if not taken_at:
+        return False
+    for container in pod.get("status", {}).get("containerStatuses", []):
+        began = container.get("state", {}).get("running", {}).get("startedAt")
+        last = container.get("lastState", {}).get("terminated", {})
+        if container.get("restartCount", 0) <= NORMAL_RESTARTS or not began or not last.get("startedAt"):
+            continue
+        last_run = time_between(last["startedAt"], last["finishedAt"])
+        this_run = time_between(began, taken_at)
+        if last_run < SHORT_RUN and this_run < SHORT_RUN:
+            return True
+    return False
+
+
+def time_between(start, end):
+    """The time between two Kubernetes times such as 2027-01-02T10:00:00Z."""
+    return datetime.fromisoformat(end) - datetime.fromisoformat(start)
+
+
+def as_not_ready(pod):
+    """A copy of the pod that says it isn't ready."""
+    pod = copy.deepcopy(pod)
+    for condition in pod["status"].get("conditions", []):
+        if condition.get("type") == "Ready":
+            condition["status"] = "False"
+    return pod
 
 
 def running_pods(namespace, by_key):
@@ -256,9 +294,13 @@ def min_replicas(obj, before, by_key, rules):
 
     The user's number in the rules file replaces the default for a workload without a
     PodDisruptionBudget. With one, the larger of the two counts, so the file can't weaken it.
+    A number for a Deployment also counts for its ReplicaSets, which are deleted with it.
     """
     minimum, minimum_from, has_budget = cluster_minimum(obj, before, by_key)
-    users = rules.minimum_pods.get(key_of(obj).split(" ", 1)[1])
+    users = None
+    for key in [key_of(obj)] + owners(obj, by_key):
+        if users is None:
+            users = rules.minimum_pods.get(key.split(" ", 1)[1])
     if users is None or (has_budget and (minimum is None or minimum >= users)):
         return minimum, minimum_from
     return users, "the rules file"
