@@ -81,6 +81,19 @@ I saw that run's held-out list while checking its families. I then changed the g
 - In the final results, dev and held-out scores are reported separately.
 - If SREGym is updated, keep this split; don't run it again on the new commit, since that would redraw it. A new problem in a held-out family is held out; any other new problem is dev.
 
+## Two held-out families to report apart (added 2 Jan 2027)
+
+The split stays as it is. In the final results, give the scores of these two families (4 problems) on their own line, and the held-out score both with and without them.
+
+- **`network_policy_block`** (also `network_policy_block_slack_spine`): it was already run on the laptop M2 is built on, and this list missed it.
+  - **Before the split:** Stratus ran it twice on 8 Dec. The search for seen problems covered this repository and the M2 context pack, not SREGym's `results/` folder, so it didn't find these runs.
+  - **After the split:** Stratus ran it twice on 30 Dec; one of those runs stopped early. That broke the rule above that live runs use dev problems only.
+  - **What was seen:** the result files hold the answer. Claude, the AI assistant used to build M2, read it on 2 Jan 2027 while checking that the project was ready for the final runs. Whether anyone read it earlier isn't recorded.
+  - **Effect on M2:** M2's check for network policies was written on 15 Dec (`322270e`), after the first two runs, so a link can't be ruled out. Nothing about network policies in M2 has changed since the 30 Dec runs. Argus itself has not run this problem here.
+- **`incorrect_image`** (also `incorrect_image_slack_spine`): M2's handling of a wrong image was changed after seeing that kind of fault, though not this problem.
+  - **What happened:** Minidu made a wrong-image fault by hand for #66, and M2 ranked the wrong service first. `b61a224` (29 Dec) fixed the ranking, and `7f5a078` (29 Dec) added a rule that names the image fault.
+  - **What was seen:** in the review of #68, Saniru found no sign that anyone opened the SREGym problem.
+
 ## Limits
 
 - Families come from names, not from what the problems do, since the problems were not opened. Two differently named faults may still be the same fault, or one name may cover two.
