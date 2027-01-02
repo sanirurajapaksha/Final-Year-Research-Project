@@ -335,7 +335,9 @@ def render_draft(
 
 # ---------- fix: pick a fix template and fill in its values from the evidence ----------
 
-FIX_VERSION = "fix-v5"  # v5: an M3 block in <rejected> also shows M3's counterexample (D-19)
+# v5: an M3 block in <rejected> also shows M3's counterexample (D-19).
+# v6: a tentative fix's diagnosis is called "NOT confirmed by the reads", not "confirmed" (31dbea2).
+FIX_VERSION = "fix-v6"
 
 
 def render_fix(
