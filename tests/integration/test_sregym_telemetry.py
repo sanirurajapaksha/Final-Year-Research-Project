@@ -94,6 +94,26 @@ class Tools:
         return "\n".join(lines) or "No logs found matching the query."
 
 
+def ago(**delta):
+    return (datetime.now(UTC) - timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def pod(name, *containers, phase="Running", init=(), **metadata):
+    """One pod; with no containers given, it has one that runs."""
+    containers = containers or ({"state": {"running": {}}, "restartCount": 0},)
+    status = {"phase": phase, "containerStatuses": list(containers), "initContainerStatuses": list(init)}
+    return {"kind": "Pod", "metadata": {"name": name, **metadata}, "status": status}
+
+
+def waiting(reason, restarts=0):
+    return {"state": {"waiting": {"reason": reason}}, "restartCount": restarts}
+
+
+def restarted(reason, finished, restarts=1):
+    last = {"terminated": {"reason": reason, "finishedAt": finished}}
+    return {"state": {"running": {}}, "lastState": last, "restartCount": restarts}
+
+
 def service(name, address):
     return {"kind": "Service", "metadata": {"name": name}, "spec": {"clusterIP": address}}
 
@@ -141,6 +161,10 @@ def events(log, name):
 
 def logs_in(batch):
     return [record for record in batch.records if record["kind"] == "log"]
+
+
+def pods_in(batch):
+    return [record for record in batch.records if record["kind"] == "k8s"]
 
 
 # ---------- the whole way into M1 ----------
@@ -522,9 +546,11 @@ def test_a_hanging_kubectl_leaves_the_logs_and_traces_their_time(tools, log, mon
 
 
 def test_the_run_log_never_holds_the_objects(tools, kubectl, log):
-    spec = {"containers": [{"env": [{"name": "DB_PASSWORD", "value": "hunter2"}]}]}
-    kubectl.objects["hotel-reservation"] += [{"kind": "Pod", "metadata": {"name": GEO_POD}, "spec": spec}]
+    item = pod(GEO_POD)
+    item["spec"] = {"containers": [{"env": [{"name": "DB_PASSWORD", "value": "hunter2"}]}]}
+    kubectl.objects["hotel-reservation"] += [item]
     batch = telemetry.collect_telemetry(APP, log)
+    assert len(pods_in(batch)) == 1
     assert "hunter2" not in log.path.read_text(encoding="utf-8") + batch.model_dump_json()
 
 
@@ -536,6 +562,17 @@ def test_the_run_log_never_holds_the_objects(tools, kubectl, log):
         ("\x1b[31mERROR\x1b[0m boom", "ERROR"),
         ('level=info msg="done" err=<nil>', None),
         ("GET /hotels 200", None),
+        # Seen on a live cluster (shortened), then lines that look alike but are errors:
+        (
+            '{"s":"I", "c":"NETWORK", "msg":"Implicit TCP FastOpen unavailable. If it is required, set x."}',
+            None,
+        ),
+        ("github.com/rs/zerolog.(*Logger).Panic.func1({0x96e6c3, 0x0})", None),
+        ("github.com/rs/zerolog.(*Event).msg(0xc0000e2000, {0xc0000e40a0, 0x3e})", None),
+        ("panic: no reachable servers", "FATAL"),
+        ("panic(0x0)", None),
+        ("rpc.Dial(tcp) error: connection refused", "ERROR"),
+        ("search.Nearby() failed: timed out", "ERROR"),
     ],
 )
 def test_which_lines_are_errors(tools, log, line, severity):
@@ -601,3 +638,133 @@ def test_a_line_with_an_impossible_time_is_left_out(tools, log):
 )
 def test_the_service_is_the_pods_workload(labels, service):
     assert telemetry.service_of(labels) == service
+
+
+# ---------- pods ----------
+
+
+def test_a_crashed_database_without_traces_reaches_the_context(tools, kubectl, log):
+    # geo's spans fail, but nothing in the traces names its database.
+    kubectl.objects["hotel-reservation"] = [
+        pod(GEO_POD),
+        pod("mongodb-geo-7d9f8c6b5d-zx2vb", waiting("CrashLoopBackOff", 6)),
+    ]
+    context = build_context(compress(telemetry.collect_telemetry(APP, log)))
+    kept = [(signal.service, signal.name) for signal in context.kept_signals]
+    assert sorted(kept) == [("geo", "log_error"), ("mongodb-geo", "CrashLoopBackOff")]
+    statuses = {node.name: node.k8s_status for node in context.nodes}
+    assert (statuses["mongodb-geo"], statuses["geo"]) == ("CrashLoopBackOff", "Running")
+
+
+def test_a_pod_is_read_into_the_contract(tools, kubectl, log):
+    kubectl.objects["hotel-reservation"] = [pod(GEO_POD, waiting("ImagePullBackOff", 2), waiting("Error", 1))]
+    (record,) = pods_in(telemetry.collect_telemetry(APP, log))
+    assert record == {
+        "kind": "k8s",
+        "service": "geo",
+        "name": GEO_POD,
+        "namespace": "hotel-reservation",
+        "resource": "Pod",
+        "status": "ImagePullBackOff",
+        "restart_count": 3,
+        "replicas": None,
+    }
+    assert events(log, "telemetry")[0]["pods"] == 1
+
+
+@pytest.mark.parametrize(
+    ("item", "status"),
+    [
+        (pod("geo"), "Running"),
+        (pod("geo", waiting("ContainerCreating"), phase="Pending"), "ContainerCreating"),
+        (
+            {"kind": "Pod", "metadata": {"name": "geo"}, "status": {"phase": "Pending"}},
+            "Pending",
+        ),  # no node for it
+        (pod("geo", {"state": {"terminated": {"reason": "OOMKilled"}}}), "OOMKilled"),
+        (pod("geo", {"state": {"terminated": {"reason": "Completed"}}}), "Running"),
+        (pod("geo", restarted("OOMKilled", ago(minutes=2))), "OOMKilled"),
+        (pod("geo", restarted("Error", ago(minutes=30))), "Running"),  # it recovered
+        (pod("geo", restarted("Completed", ago(minutes=2))), "Running"),
+        (pod("geo", restarted("Error", None)), "Running"),
+        (pod("geo", waiting("PodInitializing"), init=[waiting("CrashLoopBackOff")]), "CrashLoopBackOff"),
+        # A healthy sidecar must not hide the container that fails, in either order.
+        (pod("geo", {"state": {"running": {}}}, waiting("CrashLoopBackOff")), "CrashLoopBackOff"),
+        (pod("geo", waiting("ContainerCreating"), waiting("ErrImagePull")), "ErrImagePull"),
+        (pod("geo", restarted("Error", ago(minutes=1)), waiting("CrashLoopBackOff")), "CrashLoopBackOff"),
+        (
+            {"kind": "Pod", "metadata": {"name": "geo"}, "status": {"phase": "Failed", "reason": "Evicted"}},
+            "Failed",
+        ),
+    ],
+)
+def test_pod_status(tools, kubectl, log, item, status):
+    kubectl.objects["hotel-reservation"] = [item]
+    assert [record["status"] for record in pods_in(telemetry.collect_telemetry(APP, log))] == [status]
+
+
+def test_pods_that_say_nothing_about_the_app_are_left_out(tools, kubectl, log):
+    kubectl.objects["hotel-reservation"] = [
+        pod("wrk2-job-x2k4p", waiting("CrashLoopBackOff")),
+        pod("jaeger-6b8d7f9c5-x2k4p"),
+        pod("setup-x2k4p", phase="Succeeded"),
+        pod(SEARCH_POD, waiting("Error"), deletionTimestamp=ago(seconds=5)),
+        pod(GEO_POD),
+    ]
+    assert [record["service"] for record in pods_in(telemetry.collect_telemetry(APP, log))] == ["geo"]
+
+
+def test_a_pod_keeps_its_own_namespace(tools, kubectl, log):
+    kubectl.objects = {"one": [pod("a-0")], "two": [pod("b-0")]}
+    batch = telemetry.collect_telemetry({**APP, "namespaces": ["one", "two"]}, log)
+    assert [(r["service"], r["namespace"]) for r in pods_in(batch)] == [("a", "one"), ("b", "two")]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        5,
+        None,
+        [],
+        {},
+        {"kind": "Pod", "metadata": 5, "status": {}},
+        {"kind": "Pod", "metadata": {"name": None}, "status": {"phase": "Running"}},
+        {"kind": "Pod", "metadata": {"name": "x-0"}},
+        {"kind": "Pod", "metadata": {"name": "x-0"}, "status": {"phase": "Running", "containerStatuses": 5}},
+        {
+            "kind": "Pod",
+            "metadata": {"name": "x-0"},
+            "status": {"phase": "Running", "containerStatuses": [5]},
+        },
+        {"kind": "Pod", "metadata": {"name": "x-0"}, "status": {"phase": 5}},
+        pod("x-0", {"state": {"waiting": {"reason": 5}}}),
+        pod("x-0", {"state": 5}),
+        pod("x-0", {"state": {"running": {}}, "restartCount": "many"}),
+        pod("x-0", {"state": {"running": {}}, "restartCount": 10**400}),
+        pod("x-0", restarted("Error", "yesterday")),
+        pod("x-0", restarted("Error", 5)),
+        pod("x-\ud800"),
+    ],
+)
+def test_an_odd_pod_costs_at_most_itself(tools, kubectl, log, bad):
+    kubectl.objects["hotel-reservation"] = [bad, pod(GEO_POD, waiting("CrashLoopBackOff", 4))]
+    batch = telemetry.collect_telemetry(APP, log)
+    assert ("geo", "CrashLoopBackOff") in [(r["service"], r["status"]) for r in pods_in(batch)]
+    build_context(compress(batch))
+
+
+def test_pods_alone_still_reach_m1_and_the_console_says_so(tools, kubectl, log, capsys):
+    tools.fail = {"jaeger": "down", "loki": "down"}
+    kubectl.objects["hotel-reservation"] = [pod(GEO_POD, waiting("CrashLoopBackOff", 4))]
+    switches = Switches(m1=True, m2=False, m3=True, m4=False, apply_fixes=False)
+    context = agent.context_from_m1(switches, APP, log)
+    assert [(signal.service, signal.name) for signal in context.kept_signals] == [("geo", "CrashLoopBackOff")]
+    assert "WARNING: M1 got no traces and no error logs, only pod status" in capsys.readouterr().out
+
+
+def test_healthy_pods_alone_are_no_different_from_m1_off(tools, kubectl, log, capsys):
+    tools.fail = {"jaeger": "down", "loki": "down"}
+    kubectl.objects["hotel-reservation"] = [pod(GEO_POD)]
+    switches = Switches(m1=True, m2=False, m3=True, m4=False, apply_fixes=False)
+    assert agent.context_from_m1(switches, APP, log).kept_signals == []
+    assert "no different from one with M1 off" in capsys.readouterr().out

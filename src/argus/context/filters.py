@@ -27,13 +27,30 @@ class Thresholds:
     log_severities: frozenset[Severity] = frozenset({Severity.ERROR, Severity.CRITICAL, Severity.FATAL})
     # A pod that restarted more than this many times is an anomaly.
     max_restarts: int = 3
-    crash_statuses: frozenset[str] = frozenset({"CrashLoopBackOff", "Error", "OOMKilled"})
+    # Pod states that mean a container crashed or can't start. Pending is a pod no node has taken:
+    # once it has a node, its state is ContainerCreating or later.
+    crash_statuses: frozenset[str] = frozenset(
+        {
+            "CrashLoopBackOff",
+            "Error",
+            "OOMKilled",
+            "ImagePullBackOff",
+            "ErrImagePull",
+            "InvalidImageName",
+            "CreateContainerConfigError",
+            "CreateContainerError",
+            "RunContainerError",
+            "Pending",
+        }
+    )
 
 
 def extract_anomalies(
-    telemetry: ParsedTelemetry, thresholds: Thresholds | None = None
+    telemetry: ParsedTelemetry, thresholds: Thresholds | None = None, alert_time: datetime | None = None
 ) -> list[AnomalySignal]:
-    """Return every metric, log and k8s signal that crosses a Stage 1 threshold."""
+    """Return every metric, log and k8s signal that crosses a Stage 1 threshold.
+
+    `alert_time` dates the k8s signals when no other telemetry arrived."""
     thresholds = thresholds or Thresholds()
     signals: list[AnomalySignal] = []
 
@@ -78,7 +95,7 @@ def extract_anomalies(
                 name=name,
                 value=float(entity.restart_count),
                 # k8s snapshots have no per-object timestamp; use the newest telemetry time.
-                timestamp=_latest_timestamp(telemetry),
+                timestamp=_latest_timestamp(telemetry, alert_time),
                 evidence=evidence,
             )
         )
@@ -86,9 +103,11 @@ def extract_anomalies(
     return signals
 
 
-def _latest_timestamp(telemetry: ParsedTelemetry) -> datetime:
+def _latest_timestamp(telemetry: ParsedTelemetry, alert_time: datetime | None) -> datetime:
     times = [m.timestamp for m in telemetry.metrics] + [entry.timestamp for entry in telemetry.logs]
     times += [s.start_time for s in telemetry.spans]
+    if not times and alert_time is not None:
+        return alert_time
     if not times:
         # An input problem, not a bug: say so the same way ingestion does.
         raise IngestError("k8s signals need at least one timestamped metric, log or span")

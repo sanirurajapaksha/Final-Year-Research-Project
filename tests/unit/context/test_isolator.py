@@ -2,9 +2,9 @@ from collections import Counter
 
 from argus.context.filters import extract_anomalies
 from argus.context.ingest import parse_records
-from argus.context.isolator import OFF_GRAPH, OFF_PATH, prune
+from argus.context.isolator import OFF_GRAPH, OFF_PATH, crashed_without_traces, prune
 from argus.context.sdg import ServiceGraph, build_graph
-from argus.contracts import AnomalySignal
+from argus.contracts import AnomalySignal, K8sEntity
 
 T = "2026-10-10T10:00:00Z"
 
@@ -75,3 +75,26 @@ def test_order_is_preserved():
 
 def test_empty_anomaly_set():
     assert prune([], graph()) == ([], [])
+
+
+def pod(service, status="Running", namespace="shop"):
+    return K8sEntity(service=service, name=f"{service}-0", namespace=namespace, resource="Pod", status=status)
+
+
+def test_only_a_crash_beside_the_traced_services_counts_as_crashed_without_traces():
+    entities = [
+        pod("frontend"),
+        pod("cart", "CrashLoopBackOff"),  # in the graph, so the failing path decides
+        pod("redis", "CrashLoopBackOff"),
+        pod("memcached"),
+        pod("metrics-server", "CrashLoopBackOff", namespace="kube-system"),
+    ]
+    assert crashed_without_traces(entities, graph(), {"CrashLoopBackOff"}) == {"redis"}
+    assert crashed_without_traces(entities, ServiceGraph(), {"CrashLoopBackOff"}) == set()
+
+
+def test_a_crashed_service_without_traces_is_kept_with_all_its_signals():
+    signals = [signal("redis"), signal("redis", "CrashLoopBackOff"), signal("metrics-server")]
+    kept, pruned = prune(signals, graph(), {"redis"})
+    assert kept == signals[:2]
+    assert [(item.signal.service, item.reason) for item in pruned] == [("metrics-server", OFF_GRAPH)]

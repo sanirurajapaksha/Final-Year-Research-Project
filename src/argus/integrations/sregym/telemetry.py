@@ -1,7 +1,13 @@
-"""M1's live telemetry under SREGym: traces from Jaeger and error logs from Loki, as contract records.
+"""M1's live telemetry under SREGym: pod status, traces from Jaeger and error logs from Loki, as contract
+records.
 
-It uses the same read-only MCP tools SREGym gives every agent (mcp.py). The tools have limits that
-shape what is read here:
+One `kubectl get pods,services` per namespace of the app, through SREGym's own proxy (kube.py), gives two
+things. Pod status: a database sends no traces, so when it crashes this is often the only place that says
+so. And the app's own addresses, to name them in the logs. A pod's spec can hold secrets, so only names,
+states, restart counts and addresses are used, and the objects' text never reaches the run log.
+
+Traces and logs come from the same read-only MCP tools SREGym gives every agent (mcp.py). The tools have
+limits that shape what is read here:
 - Jaeger's get_traces returns only the newest 20 traces that touch a service, so every service is asked
   for, and the traces they share are kept once.
 - Loki's get_logs returns only the newest 100 lines of the whole answer, so one loud pod can hide the
@@ -10,9 +16,8 @@ shape what is read here:
   the server runs on a laptop). log_time works the zone out.
 
 An error counts as an error here when M2's own log reader says so, so both modules mean the same thing,
-and secrets and IP addresses are redacted before anything is stored. The app's own addresses are the
-exception: like M2, one `kubectl get` per namespace turns them into names, so an error says which service
-could not be reached. Those objects can hold secrets, so their text never reaches the run log.
+and secrets and IP addresses are redacted before anything is stored. The app's own addresses become names
+first, as in M2's sweep, so an error says which service could not be reached.
 
 A pod repeats one error many times, and M1 makes a signal of every error record, so only the first line of
 each distinct error of a service is kept.
@@ -21,7 +26,8 @@ alert_time is when the collection finished. SREGym starts the agent with the fau
 gives no alert time. On a busy app the newest 20 traces cover less than a second, so an earlier
 alert_time would leave them all outside M1's window.
 
-Not collected yet: pod status and Prometheus metrics.
+Not collected yet: Prometheus metrics, and other Kubernetes objects such as Deployments. So a pod that runs
+but isn't ready reads as Running, and a service scaled to zero has no pod to show.
 """
 
 import ast
@@ -34,7 +40,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from argus.context.sdg import DEFAULT_LOOKBACK
-from argus.contracts import LogRecord, Span, SpanKind, TelemetryBatch
+from argus.contracts import K8sEntity, LogRecord, Span, SpanKind, TelemetryBatch
 from argus.diagnosis.loop.logs import (
     ERROR_LEVELS,
     FAILURES,
@@ -65,6 +71,11 @@ MESSAGE_CHARS = 300
 HEAD_CHARS = 100  # of a longer message; the rest is its end, where a wrapped Go error has its cause
 LINE_CHARS = 1_000_000  # more than Loki takes, so a line is cleaned whole before it is cut
 
+MAX_RESTARTS = 2**31 - 1  # the most Kubernetes can count; M1 can't work with a number of any size
+
+# A container waiting for one of these is only starting.
+STARTING = {"ContainerCreating", "PodInitializing"}
+
 # Not part of the app: the load generators, which SREGym hides from agents, and Jaeger's own traces.
 NOT_THE_APP = re.compile(r"^(?:load-?generator|locust-fetcher|wrk2-job|jaeger(?:-.*)?)$")
 
@@ -78,6 +89,15 @@ ERROR_FILTER = (
     r"|(level|lvl|severity)\W{1,4}[56]\d\b|\b[ef]\d{4} |^[ef], \[)"
 )
 
+# Lines that only look like errors, seen on a healthy cluster: MongoDB's notice at every start, and the
+# function calls in a Go crash dump ("zerolog.(*Logger).Panic.func1({0x96e6c3, 0x0})"). The dump's own
+# "panic: ..." line, which gives the reason, is kept.
+NOT_AN_ERROR = re.compile(
+    r"Implicit TCP FastOpen unavailable"
+    r"|^(?:panic|[\w./-]+\.[\w.()*\[\]-]*)\((?:\.\.\.|[{}\[\], ?]|0x[0-9a-f]+)*\)$"
+)
+NOTICE_CHARS = 500  # both are short; the pattern would be slow on a huge line
+
 LOG_LINE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] \[([^\]]*)\] (.*)$")
 COLOR = re.compile(r"\x1b\[[0-9;]*m")  # terminal colors, which would hide a level word from the reader
 
@@ -87,22 +107,25 @@ POD_SUFFIX = re.compile(rf"(?:-{_RANDOM}{{6,10}}-{_RANDOM}{{5}}|-\d+|-{_RANDOM}{
 
 
 def collect_telemetry(app: dict, log: RunLog) -> TelemetryBatch:
-    """The app's traces and error logs right now; M4 compresses them, then M1 reads them.
+    """The app's pods, traces and error logs right now; M4 compresses them, then M1 reads them.
 
-    A source that fails is skipped and logged, so the run goes on with what the other gave.
+    A source that fails is skipped and logged, so the run goes on with what the others gave.
     """
     tools = _Tools(log)
     namespaces = app.get("namespaces") or [app["namespace"]]
     tools.allow(OBJECT_BUDGET_S)
-    ip_names = _ip_names([item for namespace in namespaces for item in tools.objects(namespace)])
+    objects = {namespace: tools.objects(namespace) for namespace in namespaces}
+    pods = _pods(objects)
+    ip_names = _ip_names([item for items in objects.values() for item in items])
     tools.allow(LOG_BUDGET_S)
     logs, lines_read = _error_logs(tools, namespaces, ip_names)
     tools.allow(BUDGET_S)
     spans, services = _traces(tools)
-    logs, spans = list(filter(_can_be_written, logs)), list(filter(_can_be_written, spans))
+    pods, logs, spans = (list(filter(_can_be_written, records)) for records in (pods, logs, spans))
     finished = datetime.now(UTC)
     log.write(
         "telemetry",
+        pods=len(pods),
         spans=len(spans),
         traces=len({span.trace_id for span in spans}),
         services=services,
@@ -118,11 +141,11 @@ def collect_telemetry(app: dict, log: RunLog) -> TelemetryBatch:
         source="sregym",
         collected_at=finished,
         alert_time=finished,
-        records=[record.model_dump(mode="json") for record in [*spans, *logs]],
+        records=[record.model_dump(mode="json") for record in [*pods, *spans, *logs]],
     )
 
 
-def _can_be_written(record: LogRecord | Span) -> bool:
+def _can_be_written(record: K8sEntity | LogRecord | Span) -> bool:
     """False for a record with half a character in it (a lone surrogate): it has no UTF-8 form, so it would
     stop M4's compress and the run log."""
     try:
@@ -232,6 +255,61 @@ class _Tools:
 
 
 # ---------- Kubernetes objects ----------
+
+
+def _pods(objects: dict[str, list]) -> list[K8sEntity]:
+    """The app's pods, except finished ones and those being deleted. A pod it can't read is left out."""
+    found = []
+    for namespace, items in objects.items():
+        for item in items:
+            try:
+                pod = read_pod(item, namespace, datetime.now(UTC)) if item["kind"] == "Pod" else None
+            except (LookupError, TypeError, AttributeError, ValueError, OverflowError):
+                continue  # pydantic's errors are ValueErrors
+            if pod is not None:
+                found.append(pod)
+    return found
+
+
+def read_pod(item: dict, namespace: str, now: datetime) -> K8sEntity | None:
+    """One pod as a contract record, or None when it says nothing about the app's health."""
+    meta, status = item["metadata"], item["status"]
+    service = service_of({"pod": meta["name"]})
+    if meta.get("deletionTimestamp") or status["phase"] == "Succeeded" or NOT_THE_APP.match(service):
+        return None
+    containers = status.get("containerStatuses") or []
+    restarts = sum(int(container.get("restartCount") or 0) for container in containers)
+    return K8sEntity(
+        service=service,
+        name=meta["name"],
+        namespace=namespace,
+        resource="Pod",
+        status=_pod_status(status, containers, now),
+        restart_count=min(restarts, MAX_RESTARTS),
+    )
+
+
+def _pod_status(status: dict, containers: list[dict], now: datetime) -> str:
+    """The state that says most about the pod, as the contract asks: what a container is stuck on, then how
+    one ended, then the phase. A container that runs again counts as ended only if that was inside M1's
+    window: most apps restart a few times while they are being deployed."""
+    every = [*(status.get("initContainerStatuses") or []), *containers]
+    states = [container.get("state") or {} for container in every]
+    waiting = [state["waiting"].get("reason") for state in states if state.get("waiting")]
+    ended = [state["terminated"] for state in states if state.get("terminated")]
+    last = [(container.get("lastState") or {}).get("terminated") or {} for container in every]
+    ended += [exit_ for exit_ in last if _is_recent(exit_.get("finishedAt"), now)]
+    reasons = [reason for reason in waiting if reason and reason not in STARTING]
+    reasons += [exit_["reason"] for exit_ in ended if exit_.get("reason") not in (None, "Completed")]
+    reasons += [reason for reason in waiting if reason]
+    return reasons[0] if reasons else status["phase"]
+
+
+def _is_recent(stamp: str | None, now: datetime) -> bool:
+    try:
+        return now - datetime.fromisoformat(stamp) <= DEFAULT_LOOKBACK
+    except (TypeError, ValueError):
+        return False  # no time, or one that can't be read
 
 
 def _ip_names(items: list) -> dict[str, str]:
@@ -380,7 +458,10 @@ def _log_record(
     doesn't call it an error, or it can't be read."""
     if not service or NOT_THE_APP.match(service):
         return None
-    line = IPV4.sub(lambda address: ip_names.get(address[0], address[0]), COLOR.sub("", line).strip())
+    line = COLOR.sub("", line).strip()
+    if len(line) <= NOTICE_CHARS and NOT_AN_ERROR.search(line):
+        return None
+    line = IPV4.sub(lambda address: ip_names.get(address[0], address[0]), line)
     try:
         error = error_line(line, now)
         if error is None:
