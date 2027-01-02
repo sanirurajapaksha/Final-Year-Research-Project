@@ -39,6 +39,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+from argus.context.filters import Thresholds
 from argus.context.sdg import DEFAULT_LOOKBACK
 from argus.contracts import K8sEntity, LogRecord, Span, SpanKind, TelemetryBatch
 from argus.diagnosis.loop.logs import (
@@ -50,6 +51,7 @@ from argus.diagnosis.loop.logs import (
     error_line,
     parsed,
 )
+from argus.diagnosis.loop.sweep import YOUNG_S
 from argus.diagnosis.prompts import clean
 from argus.integrations.sregym import kube, mcp
 from argus.integrations.sregym.runlog import RunLog
@@ -73,8 +75,16 @@ LINE_CHARS = 1_000_000  # more than Loki takes, so a line is cleaned whole befor
 
 MAX_RESTARTS = 2**31 - 1  # the most Kubernetes can count; M1 can't work with a number of any size
 
-# A container waiting for one of these is only starting.
+# A container waiting for one of these is only starting, unless nothing has changed for a while: a volume
+# that can't be mounted leaves a pod here for good. M2's sweep calls a pod young for as long.
 STARTING = {"ContainerCreating", "PodInitializing"}
+STUCK_AFTER = timedelta(seconds=YOUNG_S)
+
+# Kubernetes waits up to 5 minutes before it restarts a container that keeps crashing, and forgets its
+# crashes once it has run for 10. So a container with many restarts that has run for less may crash again.
+# One with few restarts most likely failed while the app was being deployed. Stage 1 draws the same line.
+LOOP_RESTARTS = Thresholds().max_restarts
+RECOVERED_AFTER = timedelta(minutes=10)
 
 # Not part of the app: the load generators, which SREGym hides from agents, and Jaeger's own traces.
 NOT_THE_APP = re.compile(r"^(?:load-?generator|locust-fetcher|wrk2-job|jaeger(?:-.*)?)$")
@@ -284,32 +294,65 @@ def read_pod(item: dict, namespace: str, now: datetime) -> K8sEntity | None:
         name=meta["name"],
         namespace=namespace,
         resource="Pod",
-        status=_pod_status(status, containers, now),
+        status=_pod_status(item, containers, now),
         restart_count=min(restarts, MAX_RESTARTS),
     )
 
 
-def _pod_status(status: dict, containers: list[dict], now: datetime) -> str:
+def _pod_status(item: dict, containers: list[dict], now: datetime) -> str:
     """The state that says most about the pod, as the contract asks: what a container is stuck on, then how
-    one ended, then the phase. A container that runs again counts as ended only if that was inside M1's
-    window: most apps restart a few times while they are being deployed."""
+    one ended, then the phase. A container that runs again counts as ended only if it may still be crashing:
+    most apps restart a few times while they are being deployed."""
+    status = item["status"]
     every = [*(status.get("initContainerStatuses") or []), *containers]
     states = [container.get("state") or {} for container in every]
     waiting = [state["waiting"].get("reason") for state in states if state.get("waiting")]
     ended = [state["terminated"] for state in states if state.get("terminated")]
-    last = [(container.get("lastState") or {}).get("terminated") or {} for container in every]
-    ended += [exit_ for exit_ in last if _is_recent(exit_.get("finishedAt"), now)]
+    ended += [_last_exit(container) for container in every if _may_still_crash(container, now)]
     reasons = [reason for reason in waiting if reason and reason not in STARTING]
     reasons += [exit_["reason"] for exit_ in ended if exit_.get("reason") not in (None, "Completed")]
-    reasons += [reason for reason in waiting if reason]
-    return reasons[0] if reasons else status["phase"]
+    if reasons:
+        return reasons[0]
+    starting = next((reason for reason in waiting if reason), None)
+    if starting is None:
+        return status["phase"]
+    return f"Stuck in {starting}" if _is_stuck(item, now) else starting
 
 
-def _is_recent(stamp: str | None, now: datetime) -> bool:
+def _last_exit(container: dict) -> dict:
+    return (container.get("lastState") or {}).get("terminated") or {}
+
+
+def _may_still_crash(container: dict, now: datetime) -> bool:
+    """Did the container last end inside M1's window, or is it in a crash loop and not yet recovered?"""
+    ended = _last_exit(container).get("finishedAt")
+    if _within(DEFAULT_LOOKBACK, ended, now):
+        return True
+    running = (container.get("state") or {}).get("running") or {}
+    looping = int(container.get("restartCount") or 0) > LOOP_RESTARTS
+    return looping and _within(RECOVERED_AFTER, running.get("startedAt") or ended, now)
+
+
+def _is_stuck(item: dict, now: datetime) -> bool:
+    """Has nothing changed about a starting pod for a while? Its age alone doesn't say so: an old pod starts
+    again when its node does. False when no time can be read."""
+    conditions = item["status"].get("conditions") or []
+    stamps = [item["metadata"].get("creationTimestamp")]
+    stamps += [condition.get("lastTransitionTime") for condition in conditions]
+    ages = [age for age in (_age(stamp, now) for stamp in stamps) if age is not None]
+    return bool(ages) and min(ages) > STUCK_AFTER
+
+
+def _within(window: timedelta, stamp: str | None, now: datetime) -> bool:
+    age = _age(stamp, now)
+    return age is not None and age <= window
+
+
+def _age(stamp: str | None, now: datetime) -> timedelta | None:
     try:
-        return now - datetime.fromisoformat(stamp) <= DEFAULT_LOOKBACK
-    except (TypeError, ValueError):
-        return False  # no time, or one that can't be read
+        return now - datetime.fromisoformat(stamp)
+    except (TypeError, ValueError, OverflowError):
+        return None  # no time, or one that can't be read
 
 
 def _ip_names(items: list) -> dict[str, str]:

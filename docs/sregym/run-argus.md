@@ -93,7 +93,10 @@ Before you compare runs with `ARGUS_M1` on and off, look at the `telemetry` line
 Limits to know about:
 - Jaeger's tool gives only the newest 20 traces per service, and Loki's only the newest 100 lines per query, so M1 sees a sample, not everything.
 - M1 reads pods only. One that runs but isn't ready shows as `Running`, and a service scaled to zero has no pod to show.
-- A pod that restarted more than 3 times counts as a signal even if it runs now, so restarts while the app was being deployed can add noise.
+- A pod that restarted more than 3 times counts as a signal even if it runs now, so restarts while the app was being deployed can add noise. If it has run for less than 10 minutes since, M1 also counts it as still crashing.
+- A pod that is still starting counts as stuck once nothing about it has changed for 2 minutes. A fault that is younger than that when M1 collects isn't flagged.
+- A pod whose init container is still running normally, for example a slow migration, also shows as `Stuck in PodInitializing` once it has taken more than 2 minutes.
+- A container that keeps exiting without an error (`Completed`) is flagged only while Kubernetes is waiting to restart it.
 - With `ARGUS_M2_SWEEP=on`, M2 reads the pods itself, with M1 on or off. Then the on/off comparison doesn't show what M1's pod status adds. The sweep is off by default; keep it the same in both runs.
 
 ## If the app's pods time out
