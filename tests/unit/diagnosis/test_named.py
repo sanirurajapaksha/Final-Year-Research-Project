@@ -195,7 +195,7 @@ def test_the_clue_free_preset_gives_a_named_fault_the_same_confidence_as_every_g
 
 
 def test_a_fault_is_cleaned_and_cut_short():
-    long_line = "error in its logs now: not authorized password=hunter2 " + "x" * 400
+    long_line = "error in its logs now: not authorized on geo-db password=hunter2 " + "x" * 400
     spec = only(context({"geo": [("log", "log_error", long_line)]}))
     assert "hunter2" not in spec.fault and spec.fault.endswith("` [truncated]")
     assert len(spec.fault) <= named.FAULT_CHARS + len(" [truncated]")
@@ -203,7 +203,9 @@ def test_a_fault_is_cleaned_and_cut_short():
 
 def test_a_secret_is_redacted_before_the_quote_is_cut_so_no_part_of_it_is_left():
     key = "sk-" + "a1b2c3d4e5" * 3  # built here, so no key-like string sits in the repo
-    line = "error in its logs now: not authorized " + "y" * 137 + " " + key + " (x2)"  # the cut falls in it
+    line = (
+        "error in its logs now: not authorized on geo-db " + "y" * 127 + " " + key + " (x2)"
+    )  # the cut falls in it
     spec = only(context({"geo": [("log", "log_error", line)]}))
     assert "sk-" not in spec.fault and spec.fault.endswith("` [truncated]")
 
@@ -246,10 +248,10 @@ def test_the_kind_of_database_the_wording_points_at_tells_two_stores_apart():
 
 
 def test_two_stores_the_wording_cant_tell_apart_leave_the_blame_on_the_client():
-    line = "error in its logs now: unauthorized (x3)"
+    line = "error in its logs now: db.Find failed: unauthorized (x3)"
     spec = only(context({"rate": [("log", "log_error", line)]}, services=HOTEL))
     assert spec.component == "rate"
-    assert spec.fault == "its login or queries to a dependency are refused: `unauthorized`"
+    assert spec.fault == "its login or queries to a dependency are refused: `db.Find failed: unauthorized`"
 
 
 def test_a_database_named_in_the_line_beats_one_that_shares_a_word():
@@ -301,7 +303,7 @@ def test_two_stores_named_in_the_line_leave_the_blame_on_the_client_whatever_its
 
 
 def test_a_word_like_service_in_common_doesnt_tie_a_client_to_a_store():
-    line = "error in its logs now: unauthorized (x3)"
+    line = "error in its logs now: db.Find failed: unauthorized (x3)"
     ctx = context(
         {"search-service": [("log", "log_error", line)]}, services=("search-service", "mongodb-service")
     )
@@ -309,7 +311,7 @@ def test_a_word_like_service_in_common_doesnt_tie_a_client_to_a_store():
 
 
 def test_a_service_named_in_the_line_is_blamed_only_if_it_is_a_database():
-    line = "error in its logs now: rpc to user failed: unauthorized (x4)"
+    line = "error in its logs now: db.Find for user failed: unauthorized (x4)"
     ctx = context({"frontend": [("log", "log_error", line)]}, services=("frontend", "user"))
     assert only(ctx).component == "frontend"
 
@@ -461,6 +463,87 @@ def test_a_refused_login_is_borne_out_by_the_client_s_logs(output, ok, verdict):
     assert judged(spec, output, ok) == verdict
 
 
+# ---------- a refused login: is a database meant at all? ----------
+
+WRONG_PASSWORD = "login failed: invalid password for user Cornell_12"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        WRONG_PASSWORD,  # a customer's typing mistake, logged by the app's own login page
+        "login failed: user Cornell_12 is not in the database",
+        "access denied for user bob@example.com",  # an email address, not MySQL's 'bob'@'host'
+        "authentication failed for customer 42",
+        "user 42 not authorized on account 7",
+        "GET /api/user: 401 Unauthorized",  # a web API's answer
+        "Response status code does not indicate success: 401 (Unauthorized).",
+        "this endpoint requires authentication",
+    ],
+)
+def test_a_refusal_with_no_sign_of_a_database_is_not_a_database_fault(line):
+    signals = {"user": [("log", "log_error", f"error in its logs now: {line} (x3)")]}
+    assert named.named_hypotheses(context(signals, services=("user", "mongodb-user")), 0.8) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'FTL cmd/geo/db.go:39 > not authorized on geo-db to execute command { count: "geo" }',
+        "(Unauthorized) command find requires authentication",
+        "server returned error on SASL authentication step: Authentication failed.",
+        "pymongo.errors.OperationFailure: Authentication failed.",
+        "(1045, \"Access denied for user '_5e5'@'10.0.0.7' (using password: YES)\")",
+        "SELECT command denied to user 'app'@'%' for table 'orders'",
+        "Connections using insecure transport are prohibited while --require_secure_transport=ON.",
+        'FATAL: password authentication failed for user "saleor"',
+        'no pg_hba.conf entry for host "10.0.0.7", user "saleor"',
+        "permission denied for table orders",
+        "NOAUTH Authentication required.",
+        "WRONGPASS invalid username-password pair or user is disabled.",
+        "redis.exceptions.AuthenticationError: invalid password",
+        "connect orders_db: login failed",
+    ],
+)
+def test_a_database_s_own_words_or_its_name_in_the_line_make_it_a_database_fault(line):
+    spec = only(context({"geo": [("log", "log_error", f"error in its logs now: {line} (x3)")]}))
+    assert (spec.named, spec.layer) == ("login", "dependency")
+    assert judged(spec, f"INF serving on :8083\n{line}\n") == "strong-support"
+
+
+def test_a_customer_s_wrong_password_changes_nothing_about_the_guesses():
+    ctx = context(
+        {
+            "geo": [("log", "log_error", "error in its logs now: dial tcp: connection refused (x9)")],
+            "user": [("log", "log_error", f"error in its logs now: {WRONG_PASSWORD} (x3)")],
+        },
+        services=("geo", "user", "mongodb-geo", "mongodb-user"),
+    )
+    assert drafted(ctx, k=6) == RuleGenerator().draft(ctx, 6)
+    assert drafted(ctx)[0].component == "geo"
+
+
+def test_the_database_s_refusal_is_quoted_not_the_customer_s_wrong_password_beside_it():
+    line = (
+        f"error in its logs now: {WRONG_PASSWORD} (x2); "
+        "also: not authorized on user-db to execute command (x9)"
+    )
+    spec = only(context({"user": [("log", "log_error", line)]}, services=("user", "mongodb-user")))
+    assert spec.component == "mongodb-user"
+    assert "not authorized on user-db" in spec.fault and "Cornell_12" not in spec.fault
+
+
+def test_a_customer_s_wrong_password_does_not_bear_out_a_refused_database_login():
+    spec = only(context({"geo": [("log", "log_error", NOT_AUTHORIZED)]}, services=HOTEL))
+    assert judged(spec, f"INF serving on :8083\nERR {WRONG_PASSWORD}") == "weak-refute"
+
+
+def test_a_database_s_own_logs_need_no_other_sign():
+    line = "error in its logs now: Authentication failed (x5)"
+    spec = only(context({"mongodb-geo": [("log", "log_error", line)]}, services=HOTEL))
+    assert judged(spec, "ACCESS Authentication failed") == "strong-support"
+
+
 def test_an_llm_guess_with_the_same_read_is_judged_by_the_usual_rules():
     guess = HypothesisSpec(component="geo", layer="code", fault="bad image", test=PODS, source="llm")
     assert judged(guess, PODS_HEADER + "geo-6b8d9c7f5-x2xkq   0/1   ImagePullBackOff   0   3m") == "neutral"
@@ -559,7 +642,7 @@ def test_the_adapter_hands_every_kept_signal_to_the_rules():
         ("log_error", NOT_AUTHORIZED, "geo", "it refuses its clients' logins or queries"),
         (
             "log_error",
-            "error in its logs now: unauthorized (x3)",
+            "error in its logs now: db.Find failed: unauthorized (x3)",
             "rate",
             "its logins or queries are refused",
         ),
