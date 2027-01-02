@@ -54,6 +54,23 @@ Set them with `export` before the run. Off means Argus uses the module's stand-i
 | `ARGUS_M4` | off | the model from `--model` through M4's client: cost per call, run cap `ARGUS_M4_RUN_CAP` (credits); with `ARGUS_M4_STRONG_MODEL` set, `fix` moves to that model after an M3 block that names a broken rule and has a counterexample. Needs `ARGUS_M2_USE_LLM` and a key | the same client and cost record, no run cap |
 | `ARGUS_APPLY_FIXES` | off | writes M3 approved run on the cluster | logged, not run |
 
+### M2's own switches
+`ARGUS_M2_USE_LLM` only lets M2 ask the model. M2's other features each have their own switch, and all of them are off by default. For a run that should show M2's work, set these too:
+
+```bash
+export ARGUS_M2_USE_LLM=1
+export ARGUS_M2_SWEEP=on          # M2 reads the cluster itself before it guesses
+export ARGUS_M2_SWEEP_LOGS=on     # the sweep also reads each workload's error logs
+export ARGUS_M2_JUDGE_ANSWER=on   # the answer is worded the way SREGym's judge checks it
+export ARGUS_M2_FAULT_RULES=on    # the rules name the fault the cluster shows; merge #71 first
+export ARGUS_M2_TRAJECTORY=on     # logs every step M2 takes to m2_trajectory.jsonl
+```
+
+- **Where this set comes from:** M2's live check on 30/12 (`experiments/2026-12-30_m2_live-check-llm-2`), on one problem. That run also had `ARGUS_M2_TENTATIVE_FIXES` on, so this exact set has not had a full run yet.
+- **`ARGUS_M2_TENTATIVE_FIXES`:** leave it unset when `ARGUS_APPLY_FIXES` is on. With both on, a fix that M2's reads did not confirm can run on the cluster once M3 approves it.
+- **The other M2 switches** were off in the live checks: leave them off unless you are measuring them. `src/argus/diagnosis/README.md` lists them all.
+- **Use the same set in every run you compare, and keep a record of it.** `run_start` in the run log records only `ARGUS_M2_USE_LLM`, and `m2_trajectory.jsonl` leaves out the fault rules and tentative fixes. M2's batch runner ("Measuring M2" in the same README) writes every `ARGUS_` switch to its `manifest.json`.
+
 ## What happens in a run
 1. Argus checks that the kube context is SREGym's own (`sregym-agent`); otherwise it stops.
 2. **Diagnosis:** traces and error logs from SREGym's MCP tools → M4 compress → M1 → M2. Argus submits M2's top hypothesis and its evidence.
