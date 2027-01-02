@@ -674,13 +674,15 @@ def test_a_crashed_service_off_the_failing_path_reaches_the_context(tools, kubec
 @pytest.mark.parametrize(
     "stuck",
     [
-        pod("mongodb-geo-0", waiting("ContainerCreating"), phase="Pending", creationTimestamp=ago(hours=1)),
-        pod("mongodb-geo-0", restarted("Error", ago(seconds=320), restarts=8)),
+        lambda: pod(
+            "mongodb-geo-0", waiting("ContainerCreating"), phase="Pending", creationTimestamp=ago(hours=1)
+        ),
+        lambda: pod("mongodb-geo-0", restarted("Error", ago(seconds=320), restarts=8)),
     ],
     ids=["volume", "slow-loop"],
 )
 def test_a_database_that_crashes_slowly_or_never_starts_reaches_the_context(tools, kubectl, log, stuck):
-    kubectl.objects["hotel-reservation"] = [pod(GEO_POD), stuck]
+    kubectl.objects["hotel-reservation"] = [pod(GEO_POD), stuck()]
     context = build_context(compress(telemetry.collect_telemetry(APP, log)))
     assert "mongodb-geo" in [signal.service for signal in context.kept_signals]
 
@@ -694,17 +696,20 @@ def starting(reason, created, *changed):
 @pytest.mark.parametrize(
     ("item", "status"),
     [
-        (starting("ContainerCreating", ago(minutes=3)), "Stuck in ContainerCreating"),
-        (starting("PodInitializing", ago(hours=1), ago(minutes=3)), "Stuck in PodInitializing"),
-        (starting("ContainerCreating", ago(minutes=1)), "ContainerCreating"),
+        (lambda: starting("ContainerCreating", ago(minutes=3)), "Stuck in ContainerCreating"),
+        (lambda: starting("PodInitializing", ago(hours=1), ago(minutes=3)), "Stuck in PodInitializing"),
+        (lambda: starting("ContainerCreating", ago(minutes=1)), "ContainerCreating"),
         # An old pod that only just began to start: its node came back, or took it at last.
-        (starting("ContainerCreating", ago(hours=1), ago(hours=1), ago(minutes=1)), "ContainerCreating"),
-        (starting("ContainerCreating", None), "ContainerCreating"),
-        (starting("ContainerCreating", "yesterday", 5), "ContainerCreating"),
+        (
+            lambda: starting("ContainerCreating", ago(hours=1), ago(hours=1), ago(minutes=1)),
+            "ContainerCreating",
+        ),
+        (lambda: starting("ContainerCreating", None), "ContainerCreating"),
+        (lambda: starting("ContainerCreating", "yesterday", 5), "ContainerCreating"),
     ],
 )
 def test_a_starting_pod_is_stuck_when_nothing_changed_for_a_while(tools, kubectl, log, item, status):
-    kubectl.objects["hotel-reservation"] = [item]
+    kubectl.objects["hotel-reservation"] = [item()]
     assert [record["status"] for record in pods_in(telemetry.collect_telemetry(APP, log))] == [status]
 
 
@@ -717,16 +722,18 @@ def ran_since(started, ended, restarts):
 @pytest.mark.parametrize(
     ("container", "status"),
     [
-        (ran_since(ago(seconds=20), ago(seconds=320), restarts=8), "Error"),
-        (ran_since(ago(minutes=9), ago(minutes=14), restarts=8), "Error"),  # each run lasts a while
-        (ran_since(ago(minutes=11), ago(minutes=16), restarts=8), "Running"),  # Kubernetes forgot its crashes
-        (ran_since(ago(minutes=7), ago(minutes=8), restarts=3), "Running"),  # it waited for its database
-        (ran_since(None, ago(minutes=9), restarts=8), "Error"),
-        (ran_since("yesterday", ago(minutes=9), restarts=8), "Running"),
+        (lambda: ran_since(ago(seconds=20), ago(seconds=320), restarts=8), "Error"),
+        (lambda: ran_since(ago(minutes=9), ago(minutes=14), restarts=8), "Error"),  # each run lasts a while
+        # Kubernetes forgot its crashes
+        (lambda: ran_since(ago(minutes=11), ago(minutes=16), restarts=8), "Running"),
+        # It waited for its database
+        (lambda: ran_since(ago(minutes=7), ago(minutes=8), restarts=3), "Running"),
+        (lambda: ran_since(None, ago(minutes=9), restarts=8), "Error"),
+        (lambda: ran_since("yesterday", ago(minutes=9), restarts=8), "Running"),
     ],
 )
 def test_a_crash_loop_lasts_until_the_container_has_recovered(tools, kubectl, log, container, status):
-    kubectl.objects["hotel-reservation"] = [pod("geo", container)]
+    kubectl.objects["hotel-reservation"] = [pod("geo", container())]
     assert [record["status"] for record in pods_in(telemetry.collect_telemetry(APP, log))] == [status]
 
 
@@ -749,31 +756,41 @@ def test_a_pod_is_read_into_the_contract(tools, kubectl, log):
 @pytest.mark.parametrize(
     ("item", "status"),
     [
-        (pod("geo"), "Running"),
-        (pod("geo", waiting("ContainerCreating"), phase="Pending"), "ContainerCreating"),
+        (lambda: pod("geo"), "Running"),
+        (lambda: pod("geo", waiting("ContainerCreating"), phase="Pending"), "ContainerCreating"),
         (
-            {"kind": "Pod", "metadata": {"name": "geo"}, "status": {"phase": "Pending"}},
+            lambda: {"kind": "Pod", "metadata": {"name": "geo"}, "status": {"phase": "Pending"}},
             "Pending",
         ),  # no node for it
-        (pod("geo", {"state": {"terminated": {"reason": "OOMKilled"}}}), "OOMKilled"),
-        (pod("geo", {"state": {"terminated": {"reason": "Completed"}}}), "Running"),
-        (pod("geo", restarted("OOMKilled", ago(minutes=2))), "OOMKilled"),
-        (pod("geo", restarted("Error", ago(minutes=30))), "Running"),  # it recovered
-        (pod("geo", restarted("Completed", ago(minutes=2))), "Running"),
-        (pod("geo", restarted("Error", None)), "Running"),
-        (pod("geo", waiting("PodInitializing"), init=[waiting("CrashLoopBackOff")]), "CrashLoopBackOff"),
-        # A healthy sidecar must not hide the container that fails, in either order.
-        (pod("geo", {"state": {"running": {}}}, waiting("CrashLoopBackOff")), "CrashLoopBackOff"),
-        (pod("geo", waiting("ContainerCreating"), waiting("ErrImagePull")), "ErrImagePull"),
-        (pod("geo", restarted("Error", ago(minutes=1)), waiting("CrashLoopBackOff")), "CrashLoopBackOff"),
+        (lambda: pod("geo", {"state": {"terminated": {"reason": "OOMKilled"}}}), "OOMKilled"),
+        (lambda: pod("geo", {"state": {"terminated": {"reason": "Completed"}}}), "Running"),
+        (lambda: pod("geo", restarted("OOMKilled", ago(minutes=2))), "OOMKilled"),
+        (lambda: pod("geo", restarted("Error", ago(minutes=30))), "Running"),  # it recovered
+        (lambda: pod("geo", restarted("Completed", ago(minutes=2))), "Running"),
+        (lambda: pod("geo", restarted("Error", None)), "Running"),
         (
-            {"kind": "Pod", "metadata": {"name": "geo"}, "status": {"phase": "Failed", "reason": "Evicted"}},
+            lambda: pod("geo", waiting("PodInitializing"), init=[waiting("CrashLoopBackOff")]),
+            "CrashLoopBackOff",
+        ),
+        # A healthy sidecar must not hide the container that fails, in either order.
+        (lambda: pod("geo", {"state": {"running": {}}}, waiting("CrashLoopBackOff")), "CrashLoopBackOff"),
+        (lambda: pod("geo", waiting("ContainerCreating"), waiting("ErrImagePull")), "ErrImagePull"),
+        (
+            lambda: pod("geo", restarted("Error", ago(minutes=1)), waiting("CrashLoopBackOff")),
+            "CrashLoopBackOff",
+        ),
+        (
+            lambda: {
+                "kind": "Pod",
+                "metadata": {"name": "geo"},
+                "status": {"phase": "Failed", "reason": "Evicted"},
+            },
             "Failed",
         ),
     ],
 )
 def test_pod_status(tools, kubectl, log, item, status):
-    kubectl.objects["hotel-reservation"] = [item]
+    kubectl.objects["hotel-reservation"] = [item()]
     assert [record["status"] for record in pods_in(telemetry.collect_telemetry(APP, log))] == [status]
 
 
