@@ -365,7 +365,15 @@ def test_a_crash_no_trace_shows_outranks_the_caller_that_only_reports_failed_cal
 
 
 @pytest.mark.parametrize(
-    "status", ["ImagePullBackOff", "ErrImagePull", "InvalidImageName", "CreateContainerConfigError"]
+    "status",
+    [
+        "ImagePullBackOff",
+        "ErrImagePull",
+        "InvalidImageName",
+        "CreateContainerConfigError",
+        "Stuck in ContainerCreating",
+        "Stuck in PodInitializing",
+    ],
 )
 @pytest.mark.parametrize("seen_as", ["node status", "signal"])
 def test_a_container_that_cannot_start_is_a_failure_even_with_no_trace(status, seen_as):
@@ -379,15 +387,14 @@ def test_a_container_that_cannot_start_is_a_failure_even_with_no_trace(status, s
     assert weights(diag)["search"] == 1.0
 
 
+@pytest.mark.parametrize("status", ["Pending", "ContainerCreating", "PodInitializing"])
 @pytest.mark.parametrize("seen_as", ["node status", "signal"])
-def test_a_pending_pod_alone_is_not_a_failure(seen_as):
-    # Every pod waits in Pending for a moment when it starts, so the state alone proves nothing.
+def test_a_pod_that_is_only_starting_is_not_a_failure(status, seen_as):
+    # Every pod passes through these states when it starts, so the state alone proves nothing.
     if seen_as == "node status":
-        context = hotel([], {"mongodb-rate": "Pending"})
+        context = hotel([], {"mongodb-rate": status})
     else:
-        context = hotel(
-            [AnomalySignal(service="mongodb-rate", source="k8s", name="Pending", timestamp=T)], {}
-        )
+        context = hotel([AnomalySignal(service="mongodb-rate", source="k8s", name=status, timestamp=T)], {})
     diag = adapt(context, "hotel")
     assert "mongodb-rate" not in diag.failing
     assert diag.candidates[0].service == "search"

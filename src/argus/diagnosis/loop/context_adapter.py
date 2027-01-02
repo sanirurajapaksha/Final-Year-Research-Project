@@ -14,7 +14,7 @@ Two modes, picked by what M1 sent:
 An empty context gives no candidates; `notes` says why, so the report can explain it.
 
 Before either mode, a crashing service joins the failing set: a pod in CrashLoopBackOff (or that
-OOMKilled), a container that can't start (ImagePullBackOff, CreateContainerConfigError, ...) or a
+OOMKilled), a container that can't start (ImagePullBackOff, Stuck in ContainerCreating, ...) or a
 FATAL log is a failure even when no trace shows it. A database sends no spans, so M1's graph misses
 it; when a failing service's own error names it ("Addr: mongodb-geo:27017"), that caller -> crashing
 service edge is added, which makes the crashing service the origin.
@@ -56,13 +56,16 @@ NOT_A_SERVICE = {
 
 # A service is crashing when its pod status or a kept signal says so, traces or not. A container that
 # can't start fails the same way; M1 sends those states as a node status and as a signal (#66).
-# Pending is left out: a pod waits briefly in it every time it starts.
+# Pending, ContainerCreating and PodInitializing are left out: a pod passes through them every time it
+# starts. M1 says "Stuck in ..." once nothing about a starting pod has changed for 2 minutes (#67).
 CANT_START = {
     "imagepullbackoff",
     "errimagepull",
     "invalidimagename",
     "createcontainerconfigerror",
     "createcontainererror",
+    "stuck in containercreating",
+    "stuck in podinitializing",
 }
 CRASH_STATUS = {"crashloopbackoff", "oomkilled", "error", *CANT_START}
 FATAL_SIGNALS = {"log_fatal", "crashloopbackoff", "oomkilled", *CANT_START}
