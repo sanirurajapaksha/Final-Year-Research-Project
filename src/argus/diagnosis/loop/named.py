@@ -11,7 +11,7 @@ rules draft it as the hypothesis, with the cluster's own values in its fault, an
     its pods are bound to a missing node     resources              kubectl get node <node>
     its pods can't start (image, config)     code / app-config      kubectl get pods
     scaled to 0 replicas                     resources              kubectl get <kind> <name>
-    a refused login or permission, logged    dependency             the logs of who logged it
+    a database's refused login, logged       dependency             the logs of who logged it
 
 A login fault quotes the refused line in backticks, as an exact value, and names the client only
 inside it: M2's answer names no other component outside an exact value (loop/answer.py), and a
@@ -21,6 +21,11 @@ Such a hypothesis explains its component, and a login one also the component tha
 table's generic guesses about those components are not drafted (they would only test its symptoms,
 and a second true guess about the same component splits the belief so that neither stops the loop).
 Limit: if its read refutes it, those generic guesses don't come back.
+
+Words like "login failed", "invalid password" or "401 Unauthorized" are not enough for a login fault: an
+app logs them too, when a customer mistypes a password. The line must also show that a database is meant
+(DATABASE_MEANT), unless the database logged it itself. Limit: a real refusal whose line shows no such sign
+("login failed" alone) is left to the generic guesses.
 
 A refused login is blamed on the datastore it was refused by, when M2 can tell which one: a datastore
 named in the line, else the one the client calls in M1's graph, else the one whose name shares a word
@@ -61,14 +66,28 @@ CANT_START = {
 }
 LOG_SOURCES = ("log", "span")  # where a refused login is logged; not a pod event's pull error
 
-# A refused login or a missing permission, in a database client's or a database's own words. A file's
-# "permission denied" is not one: only the database's "permission denied for table ...".
+# A refused login or a missing permission. Some of these words are only a database's, others are anyone's:
+# DATABASE_MEANT tells them apart. A file's "permission denied" is not one: only the database's
+# "permission denied for table ...".
 LOGIN_REFUSED = re.compile(
     r"(?i)(?<![\w-])(?:not authorized|unauthorized|authentication failed|authentication required"
     r"|requires authentication|auth failed|access denied|invalid credentials|invalid password"
     r"|login failed|noauth|wrongpass|command denied|insecure transport|no pg_hba\.conf entry"
     r"|password authentication failed"
     r"|permission denied for (?:table|relation|schema|database|sequence|function))(?![\w-])"
+)
+STORES = r"mongo|mysql|maria|postgres|redis|valkey|memcache|cassandra|couch"
+# A sign that a refusal is a database's, not the app turning away a customer's wrong password or an API's
+# 401. The word "database" alone is no sign: "login failed: user bob is not in the database".
+DATABASE_MEANT = re.compile(
+    rf"(?i){STORES}"  # a product, its driver or its address: pymongo, redis-cart:6379
+    r"|(?<![a-z])(?:sql|sqlstate|psql|sasl|scram)(?![a-z])"  # how a client talks to one
+    r"|[-_]db(?![a-z])|(?<![a-z])db[-.:]\w"  # geo-db, orders_db, db.go:39, db.Find
+    r"|not authorized on \S+ to execute|command \w+ requires authentication"  # MongoDB's own words
+    r"|access denied for user \S*['\"]@|command denied to user|insecure transport"  # MySQL's: 'bob'@'host'
+    r"|pg_hba|password authentication failed"  # PostgreSQL's
+    r"|permission denied for (?:table|relation|schema|database|sequence|function)"
+    r"|noauth|wrongpass"  # Redis's
 )
 # The kind of database a refusal's wording points at, and the names that kind's servers go by.
 KIND_HINTS = [
@@ -86,7 +105,7 @@ KIND_NAMES = {
     "postgres": re.compile(r"postgres|(?:^|-)pg(?:$|-)"),
     "redis": re.compile(r"redis|valkey"),
 }
-DATASTORE = re.compile(r"mongo|mysql|maria|postgres|redis|valkey|memcache|cassandra|couch|(?:^|-)db(?:$|-)")
+DATASTORE = re.compile(rf"{STORES}|(?:^|-)db(?:$|-)")
 # Words in a workload's name that say nothing about which service it is.
 GENERIC_WORDS = {
     "api", "app", "backend", "cache", "db", "default", "deployment", "frontend", "main", "primary",
@@ -158,9 +177,8 @@ def _named(
             expected="READY 0/0",
             named="scaled-to-zero",
         )
-    elif source in LOG_SOURCES and LOGIN_REFUSED.search(evidence):
-        # A log line lists its errors with "; also: " between them: quote the refused one.
-        detail = next((part for part in detail.split("; also: ") if LOGIN_REFUSED.search(part)), detail)
+    elif source in LOG_SOURCES and (refused := _refusal(component, detail)):
+        detail = refused
         blamed = datastore(component, detail, ctx)
         quote = _quoted(COUNT.sub("", detail))
         if blamed != component:
@@ -220,6 +238,20 @@ def _quoted(line: str) -> str:
 
 
 # ---------- which datastore refused a login ----------
+
+
+def refused_by_database(logger: str, line: str) -> bool:
+    """Whether `line`, logged by `logger`, says a database refused a login or a query. A customer's wrong
+    password and an API's 401 use the same words, so the line must show that a database is meant, unless
+    the logger is one."""
+    if not LOGIN_REFUSED.search(line):
+        return False
+    return is_datastore(logger) or DATABASE_MEANT.search(line) is not None
+
+
+def _refusal(logger: str, detail: str) -> str | None:
+    """The first of a log finding's errors ("; also: " between them) that is a database's refusal."""
+    return next((part for part in detail.split("; also: ") if refused_by_database(logger, part)), None)
 
 
 def datastore(client: str, line: str, ctx: DiagContext) -> str:
@@ -325,7 +357,8 @@ def _refused(hyp: HypothesisSpec, output: str, ok: bool) -> str:
     only weakly refute it, since the last 200 lines may have cut it off."""
     if not ok:
         return "neutral"
-    if LOGIN_REFUSED.search(output):
+    logger = hyp.explains[-1]  # [the blamed database, who logged it], or the one that is both
+    if any(refused_by_database(logger, line) for line in output.splitlines()):
         return "strong-support"
     return "weak-refute" if output.strip() else "neutral"
 
